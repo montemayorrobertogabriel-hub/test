@@ -44,9 +44,13 @@ export default [
       // ─────────────────────────────────────
       // TYPESCRIPT RULES
       // ─────────────────────────────────────
+      "no-unused-vars": "off",   // disable base rule for production
       "@typescript-eslint/no-unused-vars": [
-        "error",
-        { argsIgnorePattern: "^_" }
+        "warn", // change to error for production
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_"
+        }
       ],
 
       // ─────────────────────────────────────

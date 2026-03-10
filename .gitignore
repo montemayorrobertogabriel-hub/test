@@ -30,6 +30,7 @@ cdk.context.json
 *.crt
 *.p12
 *.pfx
+.env.local*
 
 # ==========================================
 # Logs

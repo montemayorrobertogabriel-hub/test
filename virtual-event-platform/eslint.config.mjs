@@ -44,7 +44,7 @@ export default [
       // ─────────────────────────────────────
       // TYPESCRIPT RULES
       // ─────────────────────────────────────
-      "no-unused-vars": "off",   // disable base rule for production
+      "no-unused-vars": "off",   // disable base rule for production and for deployment
       "@typescript-eslint/no-unused-vars": [
         "warn", // change to error for production
         {

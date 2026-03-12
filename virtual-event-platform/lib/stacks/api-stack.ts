@@ -1,264 +1,363 @@
-// lib/stacks/core-stack.ts
+// lib/stacks/api-stack.ts
+
 import * as cdk from 'aws-cdk-lib';
-import * as s3 from 'aws-cdk-lib/aws-s3';
-import * as cloudfront from 'aws-cdk-lib/aws-cloudfront';
-import * as origins from 'aws-cdk-lib/aws-cloudfront-origins';
-import * as wafv2 from 'aws-cdk-lib/aws-wafv2';
-import * as kms from 'aws-cdk-lib/aws-kms';
-import * as logs from 'aws-cdk-lib/aws-logs';
+import * as apigatewayv2 from 'aws-cdk-lib/aws-apigatewayv2';
+import * as apigatewayv2Integrations from 'aws-cdk-lib/aws-apigatewayv2-integrations';
+import * as lambda from 'aws-cdk-lib/aws-lambda';
+import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
+import * as cognito from 'aws-cdk-lib/aws-cognito';
+import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as events from 'aws-cdk-lib/aws-events';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
+
 import { Construct } from 'constructs';
-export interface CoreStackProps extends cdk.StackProps {
-    environment: 'development' | 'staging' | 'production';
-    domainName: string;
-}
-export class CoreStack extends cdk.Stack {
-    public readonly assetsBucket: s3.Bucket;
-    public readonly uploadsBucket: s3.Bucket;
-    public readonly distribution: cloudfront.Distribution;
-    public readonly encryptionKey: kms.Key;
-    public readonly logGroup: logs.LogGroup;
-    constructor(scope: Construct, id: string, props: CoreStackProps) {
-        super(scope, id, props);
-        // KMS Key for encryption at rest
-        this.encryptionKey = new kms.Key(this, 'EncryptionKey', {
-            alias: `${props.environment}/vem/master-key`,
-            description: 'Master encryption key for Virtual Events Platform',
-            enableKeyRotation: true,
-            removalPolicy: props.environment === 'production'
-                ? cdk.RemovalPolicy.RETAIN
-                : cdk.RemovalPolicy.DESTROY,
-        });
-        // CloudWatch Log Group for centralized logging
-        this.logGroup = new logs.LogGroup(this, 'CentralLogGroup', {
-            logGroupName: `/vem/${props.environment}/application`,
-            retention: props.environment === 'production'
-                ? logs.RetentionDays.ONE_YEAR
-                : logs.RetentionDays.ONE_MONTH,
-            encryptionKey: this.encryptionKey,
-            removalPolicy: cdk.RemovalPolicy.DESTROY,
-        });
-        // S3 Bucket for static assets (3D models, images, documents)
-        this.assetsBucket = new s3.Bucket(this, 'AssetsBucket', {
-            bucketName: `vem-${props.environment}-assets-${this.account}`,
-            encryption: s3.BucketEncryption.KMS,
-            encryptionKey: this.encryptionKey,
-            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-            versioned: true,
-            cors: [
-                {
-                    allowedMethods: [s3.HttpMethods.GET, s3.HttpMethods.HEAD],
-                    allowedOrigins: [`https://${props.domainName}`, 'http://localhost:3000'],
-                    allowedHeaders: ['*'],
-                    maxAge: 3600,
-                },
-            ],
-            lifecycleRules: [
-                {
-                    id: 'MoveToInfrequentAccess',
-                    transitions: [
-                        {
-                            storageClass: s3.StorageClass.INTELLIGENT_TIERING,
-                            transitionAfter: cdk.Duration.days(30),
-                        },
-                    ],
-                },
-                {
-                    id: 'CleanupOldVersions',
-                    noncurrentVersionExpiration: cdk.Duration.days(90),
-                },
-            ],
-            removalPolicy: cdk.RemovalPolicy.RETAIN,
-        });
-        // S3 Bucket for user uploads (exhibitor booth customizations, documents)
-        this.uploadsBucket = new s3.Bucket(this, 'UploadsBucket', {
-            bucketName: `vem-${props.environment}-uploads-${this.account}`,
-            encryption: s3.BucketEncryption.KMS,
-            encryptionKey: this.encryptionKey,
-            blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-            versioned: true,
-            cors: [
-                {
-                    allowedMethods: [
-                        s3.HttpMethods.GET,
-                        s3.HttpMethods.PUT,
-                        s3.HttpMethods.POST,
-                    ],
-                    allowedOrigins: [`https://${props.domainName}`, 'http://localhost:3000'],
-                    allowedHeaders: ['*'],
-                    exposedHeaders: ['ETag'],
-                    maxAge: 3600,
-                },
-            ],
-            lifecycleRules: [
-                {
-                    id: 'AbortIncompleteMultipartUpload',
-                    abortIncompleteMultipartUploadAfter: cdk.Duration.days(7),
-                },
-                {
-                    id: 'ExpireTemporaryUploads',
-                    prefix: 'temp/',
-                    expiration: cdk.Duration.days(1),
-                },
-            ],
-            removalPolicy: cdk.RemovalPolicy.RETAIN,
-        });
-        // WAF Web ACL for CloudFront
-        const webAcl = new wafv2.CfnWebACL(this, 'WebAcl', {
-            name: `vem-${props.environment}-waf`,
-            scope: 'CLOUDFRONT',
-            defaultAction: { allow: {} },
-            visibilityConfig: {
-                cloudWatchMetricsEnabled: true,
-                metricName: `vem-${props.environment}-waf`,
-                sampledRequestsEnabled: true,
-            },
-            rules: [
-                // AWS Managed Rules - Common Rule Set
-                {
-                    name: 'AWS-AWSManagedRulesCommonRuleSet',
-                    priority: 1,
-                    overrideAction: { none: {} },
-                    statement: {
-                        managedRuleGroupStatement: {
-                            vendorName: 'AWS',
-                            name: 'AWSManagedRulesCommonRuleSet',
-                        },
-                    },
-                    visibilityConfig: {
-                        cloudWatchMetricsEnabled: true,
-                        metricName: 'AWS-AWSManagedRulesCommonRuleSet',
-                        sampledRequestsEnabled: true,
-                    },
-                },
-                // Rate limiting rule
-                {
-                    name: 'RateLimitRule',
-                    priority: 2,
-                    action: { block: {} },
-                    statement: {
-                        rateBasedStatement: {
-                            limit: 2000,
-                            aggregateKeyType: 'IP',
-                        },
-                    },
-                    visibilityConfig: {
-                        cloudWatchMetricsEnabled: true,
-                        metricName: 'RateLimitRule',
-                        sampledRequestsEnabled: true,
-                    },
-                },
-                // Bot Control
-                {
-                    name: 'AWS-AWSManagedRulesBotControlRuleSet',
-                    priority: 3,
-                    overrideAction: { none: {} },
-                    statement: {
-                        managedRuleGroupStatement: {
-                            vendorName: 'AWS',
-                            name: 'AWSManagedRulesBotControlRuleSet',
-                        },
-                    },
-                    visibilityConfig: {
-                        cloudWatchMetricsEnabled: true,
-                        metricName: 'AWS-AWSManagedRulesBotControlRuleSet',
-                        sampledRequestsEnabled: true,
-                    },
-                },
-            ],
-        });
-        // CloudFront Origin Access Identity
-        const originAccessIdentity = new cloudfront.OriginAccessIdentity(
-            this,
-            'OAI',
-            {
-                comment: `OAI for ${props.environment} Virtual Events Platform`,
-            }
-        );
-        this.assetsBucket.grantRead(originAccessIdentity);
-        // CloudFront Distribution
-        this.distribution = new cloudfront.Distribution(this, 'Distribution', {
-            comment: `Virtual Events Platform - ${props.environment}`,
-            defaultBehavior: {
-                origin: new origins.S3Origin(this.assetsBucket, {
-                    originAccessIdentity,
-                }),
-                viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-                cachePolicy: cloudfront.CachePolicy.CACHING_OPTIMIZED,
-                originRequestPolicy: cloudfront.OriginRequestPolicy.CORS_S3_ORIGIN,
-                responseHeadersPolicy:
-                    cloudfront.ResponseHeadersPolicy.CORS_ALLOW_ALL_ORIGINS,
-                compress: true,
-            },
-            additionalBehaviors: {
-                '/3d-assets/*': {
-                    origin: new origins.S3Origin(this.assetsBucket, {
-                        originAccessIdentity,
-                    }),
-                    viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-                    cachePolicy: new cloudfront.CachePolicy(this, '3DAssetsCachePolicy', {
-                        cachePolicyName: `vem-${props.environment}-3d-assets`,
-                        minTtl: cdk.Duration.hours(1),
-                        maxTtl: cdk.Duration.days(365),
-                        defaultTtl: cdk.Duration.days(30),
-                        enableAcceptEncodingGzip: true,
-                        enableAcceptEncodingBrotli: true,
-                    }),
-                    compress: true,
-                },
-                '/uploads/*': {
-                    origin: new origins.S3Origin(this.uploadsBucket, {
-                        originAccessIdentity,
-                    }),
-                    viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-                    cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
-                    originRequestPolicy: cloudfront.OriginRequestPolicy.CORS_S3_ORIGIN,
-                },
-            },
-            webAclId: webAcl.attrArn,
-            priceClass: props.environment === 'production'
-                ? cloudfront.PriceClass.PRICE_CLASS_ALL
-                : cloudfront.PriceClass.PRICE_CLASS_100,
-            enableLogging: true,
-            logBucket: new s3.Bucket(this, 'LogsBucket', {
-                bucketName: `vem-${props.environment}-cf-logs-${this.account}`,
-                ///Data Stack (DynamoDB)
-                encryption: s3.BucketEncryption.S3_MANAGED,
-                lifecycleRules: [
-                    {
-                        expiration: cdk.Duration.days(90),
-                    },
-                ],
-                removalPolicy: cdk.RemovalPolicy.DESTROY,
-                autoDeleteObjects: true,
-            }),
-        });
-        // SSM Parameters for cross-stack references
-        new ssm.StringParameter(this, 'AssetsBucketNameParam', {
-            parameterName: `/vem/${props.environment}/assets-bucket-name`,
-            stringValue: this.assetsBucket.bucketName,
-        });
-        new ssm.StringParameter(this, 'UploadsBucketNameParam', {
-            parameterName: `/vem/${props.environment}/uploads-bucket-name`,
-            stringValue: this.uploadsBucket.bucketName,
-        });
-        new ssm.StringParameter(this, 'DistributionDomainParam', {
-            parameterName: `/vem/${props.environment}/distribution-domain`,
-            stringValue: this.distribution.distributionDomainName,
-        });
-        new ssm.StringParameter(this, 'EncryptionKeyArnParam', {
-            parameterName: `/vem/${props.environment}/encryption-key-arn`,
-            stringValue: this.encryptionKey.keyArn,
-        });
-        // Outputs
-        new cdk.CfnOutput(this, 'DistributionDomain', {
-            value: this.distribution.distributionDomainName,
-            description: 'CloudFront Distribution Domain',
-        });
-        new cdk.CfnOutput(this, 'AssetsBucketName', {
-            value: this.assetsBucket.bucketName,
-            description: 'Assets S3 Bucket Name',
-        });
-    }
+import * as path from 'path';
+
+export interface ApiStackProps extends cdk.StackProps {
+  environment: 'development' | 'staging' | 'production';
+  userPool: cognito.IUserPool;
+  mainTable: dynamodb.ITable;
+  domainEventBus: events.IEventBus;
 }
 
+export class ApiStack extends cdk.Stack {
+
+  public readonly httpApi: apigatewayv2.HttpApi;
+  public readonly webSocketApi!: apigatewayv2.WebSocketApi;
+
+  constructor(scope: Construct, id: string, props: ApiStackProps) {
+    super(scope, id, props);
+
+    // =====================================================
+    // SHARED LAMBDA LAYER
+    // =====================================================
+
+    const sharedLayer = new lambda.LayerVersion(this, 'SharedLayer', {
+      code: lambda.Code.fromAsset(
+        path.join(__dirname, '../../layers/shared')
+      ),
+      compatibleRuntimes: [lambda.Runtime.NODEJS_20_X],
+      description: 'Shared utilities, types, and middleware',
+    });
+
+    // =====================================================
+    // LAMBDA FUNCTION DEFAULTS
+    // =====================================================
+
+    const lambdaDefaults = {
+      runtime: lambda.Runtime.NODEJS_20_X,
+      timeout: cdk.Duration.seconds(30),
+      memorySize: 512,
+      layers: [sharedLayer],
+
+      environment: {
+        ENVIRONMENT: props.environment,
+        MAIN_TABLE_NAME: props.mainTable.tableName,
+        DOMAIN_EVENT_BUS_NAME: props.domainEventBus.eventBusName,
+        LOG_LEVEL: props.environment === 'production' ? 'INFO' : 'DEBUG',
+      },
+
+      bundling: {
+        minify: true,
+        sourceMap: true,
+        externalModules: ['@aws-sdk/*'],
+      },
+
+      tracing: lambda.Tracing.ACTIVE,
+    };
+
+    // =====================================================
+    // TICKETING SERVICE LAMBDAS
+    // =====================================================
+
+    const ticketingHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'TicketingHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-ticketing-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/ticketing/api.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    const pricingEngine = new lambdaNodejs.NodejsFunction(
+      this,
+      'PricingEngine',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-pricing-engine`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/ticketing/pricing.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    // =====================================================
+    // EXHIBITION SERVICE LAMBDAS
+    // =====================================================
+
+    const exhibitionHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'ExhibitionHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-exhibition-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/exhibition/api.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    const boothHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'BoothHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-booth-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/exhibition/booth.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    const leadCaptureHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'LeadCaptureHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-lead-capture`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/exhibition/leads.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    // =====================================================
+    // NETWORKING SERVICE LAMBDAS
+    // =====================================================
+
+    const networkingHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/networking/api.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    const matchingHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'MatchingHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-matching-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/networking/matching.ts'
+        ),
+        handler: 'handler',
+        timeout: cdk.Duration.seconds(60),
+        memorySize: 1024,
+      }
+    );
+
+    // =====================================================
+    // SCHEDULING SERVICE LAMBDAS
+    // =====================================================
+
+    const schedulingHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'SchedulingHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-scheduling-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/scheduling/api.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    // =====================================================
+    // COMMUNICATION SERVICE LAMBDAS
+    // =====================================================
+
+    const chatHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'ChatHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-chat-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/communication/chat.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    const qaHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'QAHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-qa-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/communication/qa.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    const pollHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'PollHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-poll-api`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/communication/polls.ts'
+        ),
+        handler: 'handler',
+      }
+    );
+
+    // =====================================================
+    // GRANT PERMISSIONS
+    // =====================================================
+
+    const allHandlers = [
+      ticketingHandler,
+      pricingEngine,
+      exhibitionHandler,
+      boothHandler,
+      leadCaptureHandler,
+      networkingHandler,
+      matchingHandler,
+      schedulingHandler,
+      chatHandler,
+      qaHandler,
+      pollHandler,
+    ];
+
+    allHandlers.forEach((handler) => {
+      props.mainTable.grantReadWriteData(handler);
+      props.domainEventBus.grantPutEventsTo(handler);
+    });
+
+    // =====================================================
+    // HTTP API (API Gateway v2)
+    // =====================================================
+
+    this.httpApi = new apigatewayv2.HttpApi(this, 'HttpApi', {
+      apiName: `vem-${props.environment}-api`,
+      description: 'Virtual Events Management Platform API',
+
+      corsPreflight: {
+        allowOrigins:
+          props.environment === 'production'
+            ? ['https://yourdomain.com']
+            : ['http://localhost:3000', 'https://*.vercel.app'],
+
+        allowMethods: [
+          apigatewayv2.CorsHttpMethod.GET,
+          apigatewayv2.CorsHttpMethod.POST,
+          apigatewayv2.CorsHttpMethod.PUT,
+          apigatewayv2.CorsHttpMethod.PATCH,
+          apigatewayv2.CorsHttpMethod.DELETE,
+          apigatewayv2.CorsHttpMethod.OPTIONS,
+        ],
+
+        allowHeaders: [
+          'Content-Type',
+          'Authorization',
+          'X-Request-Id',
+          'X-Idempotency-Key',
+        ],
+
+        maxAge: cdk.Duration.days(1),
+      },
+    });
+
+    // =====================================================
+    // COGNITO AUTHORIZER
+    // =====================================================
+
+    const authorizer = new apigatewayv2.HttpAuthorizer(
+      this,
+      'CognitoAuthorizer',
+      {
+        httpApi: this.httpApi,
+        authorizerName: 'CognitoAuthorizer',
+        type: apigatewayv2.HttpAuthorizerType.JWT,
+        identitySource: ['$request.header.Authorization'],
+
+        jwtAudience: [
+          ssm.StringParameter.valueForStringParameter(
+            this,
+            `/vem/${props.environment}/user-pool-client-id`
+          ),
+        ],
+
+        jwtIssuer: `https://cognito-idp.${this.region}.amazonaws.com/${props.userPool.userPoolId}`,
+      }
+    );
+
+    const _authorizationConfig = {
+      authorizationType: apigatewayv2.HttpAuthorizerType.JWT,
+      authorizer,
+    };
+
+    // =====================================================
+    // HEALTH CHECK ROUTE
+    // =====================================================
+
+    this.httpApi.addRoutes({
+      path: '/health',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'HealthIntegration',
+        ticketingHandler
+      ),
+    });
+
+    // =====================================================
+    // SSM PARAMETERS
+    // =====================================================
+
+    new ssm.StringParameter(this, 'ApiEndpointParam', {
+      parameterName: `/vem/${props.environment}/api-endpoint`,
+      stringValue: this.httpApi.apiEndpoint,
+    });
+
+    // =====================================================
+    // OUTPUTS
+    // =====================================================
+
+    new cdk.CfnOutput(this, 'HttpApiEndpoint', {
+      value: this.httpApi.apiEndpoint,
+      description: 'HTTP API Endpoint',
+    });
+
+  }
+}

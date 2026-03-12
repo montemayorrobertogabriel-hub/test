@@ -1,0 +1,28 @@
+👤 Domain 2: Identity & Access Context
+Domain Model
+
+C4 Component Diagram - Identity
+🏢 Domain 3: Exhibition & Booths Context
+Domain Model
+
+C4 Component Diagram - Exhibition
+Domain Events - Exhibition
+
+📅 Domain 4: Scheduling & Calendar Context
+Domain Model
+
+
+
+C4 Component Diagram - Scheduling
+🤝 Domain 5: Networking & Matchmaking Context
+Domain Model
+C4 Component Diagram - Networking
+
+
+Sequence Diagram - AI Matchmaking
+💬 Domain 6: Communication Context
+Domain Model
+
+C4 Component Diagram - Communication
+💰 Domain 7: Billing & Payments Context
+Domain Model

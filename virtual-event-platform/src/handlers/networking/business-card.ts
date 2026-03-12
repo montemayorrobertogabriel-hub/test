@@ -10,8 +10,8 @@ import {
   EventBridgeClient,
   PutEventsCommand,
 } from '@aws-sdk/client-eventbridge';
-import { z } from 'zod';
 import { ulid } from 'ulid';
+import { z } from 'zod';
 
 const dynamoClient = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(dynamoClient, {
@@ -22,8 +22,7 @@ const eventBridgeClient = new EventBridgeClient({});
 const TABLE_NAME = process.env.MAIN_TABLE_NAME!;
 const EVENT_BUS_NAME = process.env.DOMAIN_EVENT_BUS_NAME!;
 
-const BusinessCardSchema = z.object({
-  eventId: z.string().min(1),
+const CardDetailsSchema = z.object({
   fullName: z.string().min(1).max(150),
   jobTitle: z.string().max(150).optional(),
   company: z.string().max(150).optional(),
@@ -34,13 +33,23 @@ const BusinessCardSchema = z.object({
   bio: z.string().max(1000).optional(),
   skills: z.array(z.string().min(1).max(50)).max(20).default([]),
   interests: z.array(z.string().min(1).max(50)).max(20).default([]),
-  isPublic: z.boolean().default(true),
+});
+
+const QRCodeSchema = z.object({
+  code: z.string().min(1),
+  url: z.string().optional(),
+});
+
+const BusinessCardSchema = z.object({
+  eventId: z.string().min(1),
+  template: z.string().min(1).max(100),
+  details: CardDetailsSchema,
 });
 
 const CardExchangeSchema = z.object({
   eventId: z.string().min(1),
-  targetUserId: z.string().min(1),
-  channel: z.enum(['PROFILE', 'CHAT', 'MEETING', 'BOOTH', 'MANUAL']).default('PROFILE'),
+  recipientId: z.string().min(1),
+  context: z.string().max(100).default('PROFILE'),
   message: z.string().max(300).optional(),
   meetingId: z.string().max(100).optional(),
   connectionId: z.string().max(100).optional(),
@@ -48,6 +57,8 @@ const CardExchangeSchema = z.object({
 
 const ExchangeDirectionSchema = z.enum(['SENT', 'RECEIVED', 'ALL']);
 
+type CardDetails = z.infer<typeof CardDetailsSchema>;
+type QRCode = z.infer<typeof QRCodeSchema>;
 type ExchangeDirection = z.infer<typeof ExchangeDirectionSchema>;
 
 interface BusinessCardRecord {
@@ -57,17 +68,9 @@ interface BusinessCardRecord {
   cardId: string;
   userId: string;
   eventId: string;
-  fullName: string;
-  jobTitle?: string;
-  company?: string;
-  email?: string;
-  phone?: string;
-  websiteUrl?: string;
-  linkedinUrl?: string;
-  bio?: string;
-  skills: string[];
-  interests: string[];
-  isPublic: boolean;
+  template: string;
+  details: CardDetails;
+  qrCode: QRCode;
   createdAt: string;
   updatedAt: string;
   GSI1PK: string;
@@ -81,21 +84,26 @@ interface CardExchangeRecord {
   SK: string;
   entityType: 'CARD_EXCHANGE';
   exchangeId: string;
-  eventId: string;
   ownerUserId: string;
-  otherUserId: string;
-  ownerCardId: string;
-  otherCardId: string;
-  direction: 'SENT' | 'RECEIVED';
-  channel: 'PROFILE' | 'CHAT' | 'MEETING' | 'BOOTH' | 'MANUAL';
+  senderId: string;
+  recipientId: string;
+  senderCardId: string;
+  recipientCardId: string;
+  exchangedAt: string;
+  context: string;
   message?: string;
   meetingId?: string;
   connectionId?: string;
-  createdAt: string;
+  direction: 'SENT' | 'RECEIVED';
   GSI1PK: string;
   GSI1SK: string;
   GSI2PK: string;
   GSI2SK: string;
+}
+
+function getUserIdFromEvent(event: any): string | undefined {
+  const claims = event.requestContext?.authorizer?.jwt?.claims;
+  return claims?.sub || claims?.['cognito:username'];
 }
 
 function createResponse(statusCode: number, body: unknown) {
@@ -108,11 +116,6 @@ function createResponse(statusCode: number, body: unknown) {
     },
     body: JSON.stringify(body),
   };
-}
-
-function getUserIdFromEvent(event: any): string | undefined {
-  const claims = event.requestContext?.authorizer?.jwt?.claims;
-  return claims?.sub || claims?.['cognito:username'];
 }
 
 function buildBusinessCardKeys(userId: string, eventId: string) {
@@ -131,19 +134,65 @@ function buildBusinessCardIndexes(userId: string, eventId: string) {
   };
 }
 
-function buildExchangeKeys(userId: string, eventId: string, exchangeId: string, createdAt: string) {
+function buildExchangeKeys(
+  ownerUserId: string,
+  eventId: string,
+  exchangedAt: string,
+  exchangeId: string
+) {
   return {
-    PK: `USER#${userId}`,
-    SK: `CARD_EXCHANGE#EVENT#${eventId}#${createdAt}#${exchangeId}`,
+    PK: `USER#${ownerUserId}`,
+    SK: `CARD_EXCHANGE#EVENT#${eventId}#${exchangedAt}#${exchangeId}`,
   };
 }
 
-function buildExchangeIndexes(eventId: string, userId: string, direction: 'SENT' | 'RECEIVED') {
+function buildExchangeIndexes(
+  eventId: string,
+  ownerUserId: string,
+  direction: 'SENT' | 'RECEIVED',
+  exchangedAt: string
+) {
   return {
     GSI1PK: `EVENT#${eventId}#CARD_EXCHANGE`,
-    GSI1SK: `USER#${userId}#${direction}`,
-    GSI2PK: `CARD_EXCHANGE#USER#${userId}`,
-    GSI2SK: `EVENT#${eventId}#${direction}`,
+    GSI1SK: `USER#${ownerUserId}#${direction}#${exchangedAt}`,
+    GSI2PK: `CARD_EXCHANGE#USER#${ownerUserId}`,
+    GSI2SK: `EVENT#${eventId}#${direction}#${exchangedAt}`,
+  };
+}
+
+function buildQrCode(cardId: string, eventId: string): QRCode {
+  return {
+    code: `CARD#${cardId}`,
+    url: `/api/v1/networking/business-card/${cardId}?eventId=${eventId}`,
+  };
+}
+
+function toPublicBusinessCard(item: BusinessCardRecord) {
+  return {
+    cardId: item.cardId,
+    userId: item.userId,
+    eventId: item.eventId,
+    template: item.template,
+    details: item.details,
+    qrCode: item.qrCode,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+function toPublicExchange(item: CardExchangeRecord) {
+  return {
+    exchangeId: item.exchangeId,
+    senderId: item.senderId,
+    recipientId: item.recipientId,
+    senderCardId: item.senderCardId,
+    recipientCardId: item.recipientCardId,
+    exchangedAt: item.exchangedAt,
+    context: item.context,
+    message: item.message,
+    meetingId: item.meetingId,
+    connectionId: item.connectionId,
+    direction: item.direction,
   };
 }
 
@@ -187,25 +236,18 @@ async function upsertBusinessCard(
 ): Promise<BusinessCardRecord> {
   const existing = await getBusinessCard(userId, input.eventId);
   const now = new Date().toISOString();
+  const cardId = existing?.cardId ?? ulid();
 
   const item: BusinessCardRecord = {
     ...buildBusinessCardKeys(userId, input.eventId),
     ...buildBusinessCardIndexes(userId, input.eventId),
     entityType: 'BUSINESS_CARD',
-    cardId: existing?.cardId ?? ulid(),
+    cardId,
     userId,
     eventId: input.eventId,
-    fullName: input.fullName,
-    jobTitle: input.jobTitle,
-    company: input.company,
-    email: input.email,
-    phone: input.phone,
-    websiteUrl: input.websiteUrl,
-    linkedinUrl: input.linkedinUrl,
-    bio: input.bio,
-    skills: input.skills,
-    interests: input.interests,
-    isPublic: input.isPublic,
+    template: input.template,
+    details: input.details,
+    qrCode: existing?.qrCode ?? buildQrCode(cardId, input.eventId),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
   };
@@ -221,127 +263,84 @@ async function upsertBusinessCard(
     cardId: item.cardId,
     userId: item.userId,
     eventId: item.eventId,
+    template: item.template,
     updatedAt: item.updatedAt,
-    isPublic: item.isPublic,
   });
 
   return item;
 }
 
-function toPublicBusinessCard(
-  item: BusinessCardRecord,
-  requesterUserId?: string
-) {
-  const isOwner = requesterUserId === item.userId;
-
-  if (!item.isPublic && !isOwner) {
-    return {
-      cardId: item.cardId,
-      userId: item.userId,
-      eventId: item.eventId,
-      fullName: item.fullName,
-      jobTitle: item.jobTitle,
-      company: item.company,
-      bio: item.bio,
-      skills: item.skills,
-      interests: item.interests,
-      isPublic: item.isPublic,
-      createdAt: item.createdAt,
-      updatedAt: item.updatedAt,
-    };
-  }
-
-  return {
-    cardId: item.cardId,
-    userId: item.userId,
-    eventId: item.eventId,
-    fullName: item.fullName,
-    jobTitle: item.jobTitle,
-    company: item.company,
-    email: item.email,
-    phone: item.phone,
-    websiteUrl: item.websiteUrl,
-    linkedinUrl: item.linkedinUrl,
-    bio: item.bio,
-    skills: item.skills,
-    interests: item.interests,
-    isPublic: item.isPublic,
-    createdAt: item.createdAt,
-    updatedAt: item.updatedAt,
-  };
-}
-
 async function createCardExchange(
-  ownerUserId: string,
+  senderId: string,
   input: z.infer<typeof CardExchangeSchema>
 ): Promise<CardExchangeRecord> {
-  if (ownerUserId === input.targetUserId) {
+  if (senderId === input.recipientId) {
     throw new Error('Cannot exchange a business card with yourself');
   }
 
-  const [ownerCard, targetCard] = await Promise.all([
-    getBusinessCard(ownerUserId, input.eventId),
-    getBusinessCard(input.targetUserId, input.eventId),
+  const [senderCard, recipientCard] = await Promise.all([
+    getBusinessCard(senderId, input.eventId),
+    getBusinessCard(input.recipientId, input.eventId),
   ]);
 
-  if (!ownerCard) {
+  if (!senderCard) {
     throw new Error('Your business card does not exist for this event');
   }
 
-  if (!targetCard) {
+  if (!recipientCard) {
     throw new Error('Target user business card does not exist for this event');
   }
 
   const exchangeId = ulid();
-  const createdAt = new Date().toISOString();
+  const exchangedAt = new Date().toISOString();
 
-  const ownerExchange: CardExchangeRecord = {
-    ...buildExchangeKeys(ownerUserId, input.eventId, exchangeId, createdAt),
-    ...buildExchangeIndexes(input.eventId, ownerUserId, 'SENT'),
+  const senderView: CardExchangeRecord = {
+    ...buildExchangeKeys(senderId, input.eventId, exchangedAt, exchangeId),
+    ...buildExchangeIndexes(input.eventId, senderId, 'SENT', exchangedAt),
     entityType: 'CARD_EXCHANGE',
     exchangeId,
-    eventId: input.eventId,
-    ownerUserId,
-    otherUserId: input.targetUserId,
-    ownerCardId: ownerCard.cardId,
-    otherCardId: targetCard.cardId,
-    direction: 'SENT',
-    channel: input.channel,
+    ownerUserId: senderId,
+    senderId,
+    recipientId: input.recipientId,
+    senderCardId: senderCard.cardId,
+    recipientCardId: recipientCard.cardId,
+    exchangedAt,
+    context: input.context,
     message: input.message,
     meetingId: input.meetingId,
     connectionId: input.connectionId,
-    createdAt,
+    direction: 'SENT',
   };
 
-  const targetExchange: CardExchangeRecord = {
-    ...buildExchangeKeys(input.targetUserId, input.eventId, exchangeId, createdAt),
-    ...buildExchangeIndexes(input.eventId, input.targetUserId, 'RECEIVED'),
+  const recipientView: CardExchangeRecord = {
+    ...buildExchangeKeys(input.recipientId, input.eventId, exchangedAt, exchangeId),
+    ...buildExchangeIndexes(input.eventId, input.recipientId, 'RECEIVED', exchangedAt),
     entityType: 'CARD_EXCHANGE',
     exchangeId,
-    eventId: input.eventId,
-    ownerUserId: input.targetUserId,
-    otherUserId: ownerUserId,
-    ownerCardId: targetCard.cardId,
-    otherCardId: ownerCard.cardId,
-    direction: 'RECEIVED',
-    channel: input.channel,
+    ownerUserId: input.recipientId,
+    senderId,
+    recipientId: input.recipientId,
+    senderCardId: senderCard.cardId,
+    recipientCardId: recipientCard.cardId,
+    exchangedAt,
+    context: input.context,
     message: input.message,
     meetingId: input.meetingId,
     connectionId: input.connectionId,
-    createdAt,
+    direction: 'RECEIVED',
   };
 
   await Promise.all([
     docClient.send(
       new PutCommand({
         TableName: TABLE_NAME,
-        Item: ownerExchange,
+        Item: senderView,
       })
     ),
     docClient.send(
       new PutCommand({
         TableName: TABLE_NAME,
-        Item: targetExchange,
+        Item: recipientView,
       })
     ),
   ]);
@@ -349,29 +348,30 @@ async function createCardExchange(
   await publishDomainEvent('BusinessCardExchanged', 'vem.networking.business-card', {
     exchangeId,
     eventId: input.eventId,
-    fromUserId: ownerUserId,
-    toUserId: input.targetUserId,
-    channel: input.channel,
+    senderId,
+    recipientId: input.recipientId,
+    senderCardId: senderCard.cardId,
+    recipientCardId: recipientCard.cardId,
+    exchangedAt,
+    context: input.context,
     meetingId: input.meetingId,
     connectionId: input.connectionId,
-    createdAt,
   });
 
-  return ownerExchange;
+  return senderView;
 }
 
 async function listCardExchanges(
   userId: string,
   eventId: string,
-  direction: ExchangeDirection = 'ALL',
-  limit = 50
+  direction: ExchangeDirection,
+  limit: number
 ): Promise<CardExchangeRecord[]> {
   const result = await docClient.send(
     new QueryCommand({
       TableName: TABLE_NAME,
       KeyConditionExpression: 'PK = :pk AND begins_with(SK, :skPrefix)',
-      FilterExpression:
-        direction !== 'ALL' ? '#direction = :direction' : undefined,
+      FilterExpression: direction !== 'ALL' ? '#direction = :direction' : undefined,
       ExpressionAttributeNames:
         direction !== 'ALL'
           ? {
@@ -408,7 +408,10 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
     }
 
     // GET /api/v1/networking/business-card/exchanges?eventId=...&direction=...
-    if (path.match(/\/api\/v1\/networking\/business-card\/exchanges$/) && method === 'GET') {
+    if (
+      path.match(/\/api\/v1\/networking\/business-card\/exchanges$/) &&
+      method === 'GET'
+    ) {
       const eventId = event.queryStringParameters?.eventId;
       const directionRaw = event.queryStringParameters?.direction ?? 'ALL';
       const limit = Number.parseInt(event.queryStringParameters?.limit || '50', 10);
@@ -424,21 +427,29 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       const direction = ExchangeDirectionSchema.parse(directionRaw);
       const items = await listCardExchanges(userId, eventId, direction, limit);
 
-      return createResponse(200, { items });
+      return createResponse(200, {
+        items: items.map(toPublicExchange),
+      });
     }
 
     // POST /api/v1/networking/business-card/exchange
-    if (path.match(/\/api\/v1\/networking\/business-card\/exchange$/) && method === 'POST') {
+    if (
+      path.match(/\/api\/v1\/networking\/business-card\/exchange$/) &&
+      method === 'POST'
+    ) {
       const body = JSON.parse(event.body || '{}');
       const validated = CardExchangeSchema.parse(body);
 
       const exchange = await createCardExchange(userId, validated);
 
-      return createResponse(201, exchange);
+      return createResponse(201, toPublicExchange(exchange));
     }
 
     // GET /api/v1/networking/business-card/{userId}?eventId=...
-    if (path.match(/\/api\/v1\/networking\/business-card\/[\w-]+$/) && method === 'GET') {
+    if (
+      path.match(/\/api\/v1\/networking\/business-card\/[\w-]+$/) &&
+      method === 'GET'
+    ) {
       const targetUserId = path.split('/').pop()!;
       const eventId = event.queryStringParameters?.eventId;
 
@@ -452,7 +463,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         return createResponse(404, { error: 'Business card not found' });
       }
 
-      return createResponse(200, toPublicBusinessCard(item, userId));
+      return createResponse(200, toPublicBusinessCard(item));
     }
 
     // GET /api/v1/networking/business-card?eventId=...
@@ -469,7 +480,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
         return createResponse(404, { error: 'Business card not found' });
       }
 
-      return createResponse(200, toPublicBusinessCard(item, userId));
+      return createResponse(200, toPublicBusinessCard(item));
     }
 
     // PUT/PATCH /api/v1/networking/business-card
@@ -481,7 +492,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       const validated = BusinessCardSchema.parse(body);
       const item = await upsertBusinessCard(userId, validated);
 
-      return createResponse(200, toPublicBusinessCard(item, userId));
+      return createResponse(200, toPublicBusinessCard(item));
     }
 
     return createResponse(404, { error: 'Not found' });
@@ -495,7 +506,10 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       });
     }
 
-    if (error?.message?.includes('not found') || error?.message?.includes('does not exist')) {
+    if (
+      error?.message?.includes('does not exist') ||
+      error?.message?.includes('not found')
+    ) {
       return createResponse(404, { error: error.message });
     }
 

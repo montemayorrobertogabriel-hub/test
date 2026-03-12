@@ -10,6 +10,7 @@ import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
+import * as iam from 'aws-cdk-lib/aws-iam';
 
 import { Construct } from 'constructs';
 import * as path from 'path';
@@ -201,6 +202,26 @@ export class ApiStack extends cdk.Stack {
       }
     );
 
+    const networkingEmbeddingGeneratorHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingEmbeddingGeneratorHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-embedding-generator`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/networking/embedding-generator.ts'
+        ),
+        handler: 'handler',
+        timeout: cdk.Duration.seconds(60),
+        memorySize: 1024,
+        environment: {
+          ...lambdaDefaults.environment,
+          BEDROCK_EMBEDDING_MODEL_ID: 'amazon.titan-embed-text-v2:0',
+        },
+      }
+    );
+
     // =====================================================
     // SCHEDULING SERVICE LAMBDAS
     // =====================================================
@@ -278,6 +299,7 @@ export class ApiStack extends cdk.Stack {
       networkingHandler,
       networkingPresenceHandler,
       networkingBusinessCardHandler,
+      networkingEmbeddingGeneratorHandler,
       matchingHandler,
       schedulingHandler,
       chatHandler,
@@ -457,6 +479,19 @@ export class ApiStack extends cdk.Stack {
       integration: new apigatewayv2Integrations.HttpLambdaIntegration(
         'NetworkingBusinessCardExchangesIntegration',
         networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/profile/embedding',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.POST,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingProfileEmbeddingIntegration',
+        networkingEmbeddingGeneratorHandler
       ),
       ...authorizationConfig,
     });

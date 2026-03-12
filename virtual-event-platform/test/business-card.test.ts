@@ -100,14 +100,20 @@ describe('Networking Business Card Handler', () => {
         cardId: 'card-123',
         userId: 'user123',
         eventId: 'event123',
-        fullName: 'John Doe',
-        jobTitle: 'Software Engineer',
-        company: 'Tech Corp',
-        email: 'john@example.com',
-        phone: '09171234567',
-        skills: ['AWS', 'TypeScript'],
-        interests: ['AI', 'Networking'],
-        isPublic: true,
+        template: 'CLASSIC',
+        details: {
+          fullName: 'John Doe',
+          jobTitle: 'Software Engineer',
+          company: 'Tech Corp',
+          email: 'john@example.com',
+          phone: '09171234567',
+          skills: ['AWS', 'TypeScript'],
+          interests: ['AI', 'Networking'],
+        },
+        qrCode: {
+          code: 'CARD#card-123',
+          url: '/api/v1/networking/business-card/card-123?eventId=event123',
+        },
         createdAt: '2026-03-12T10:00:00.000Z',
         updatedAt: '2026-03-12T10:00:00.000Z',
         GSI1PK: 'EVENT#event123#BUSINESS_CARD',
@@ -131,8 +137,10 @@ describe('Networking Business Card Handler', () => {
 
     expect(result.statusCode).toBe(200);
     expect(body.cardId).toBe('card-123');
-    expect(body.fullName).toBe('John Doe');
-    expect(body.email).toBe('john@example.com');
+    expect(body.template).toBe('CLASSIC');
+    expect(body.details.fullName).toBe('John Doe');
+    expect(body.details.email).toBe('john@example.com');
+    expect(body.qrCode.code).toBe('CARD#card-123');
   });
 
   test('should return 404 when own business card is not found', async () => {
@@ -161,14 +169,20 @@ describe('Networking Business Card Handler', () => {
         cardId: 'card-456',
         userId: 'user456',
         eventId: 'event123',
-        fullName: 'Jane Smith',
-        jobTitle: 'Product Manager',
-        company: 'Biz Corp',
-        email: 'jane@example.com',
-        phone: '09998887777',
-        skills: ['Strategy'],
-        interests: ['Startups'],
-        isPublic: true,
+        template: 'MODERN',
+        details: {
+          fullName: 'Jane Smith',
+          jobTitle: 'Product Manager',
+          company: 'Biz Corp',
+          email: 'jane@example.com',
+          phone: '09998887777',
+          skills: ['Strategy'],
+          interests: ['Startups'],
+        },
+        qrCode: {
+          code: 'CARD#card-456',
+          url: '/api/v1/networking/business-card/card-456?eventId=event123',
+        },
         createdAt: '2026-03-12T10:00:00.000Z',
         updatedAt: '2026-03-12T10:00:00.000Z',
         GSI1PK: 'EVENT#event123#BUSINESS_CARD',
@@ -192,7 +206,8 @@ describe('Networking Business Card Handler', () => {
 
     expect(result.statusCode).toBe(200);
     expect(body.userId).toBe('user456');
-    expect(body.fullName).toBe('Jane Smith');
+    expect(body.template).toBe('MODERN');
+    expect(body.details.fullName).toBe('Jane Smith');
   });
 
   test('should return 404 when target business card is not found by user route', async () => {
@@ -225,15 +240,17 @@ describe('Networking Business Card Handler', () => {
       rawPath: '/api/v1/networking/business-card',
       body: JSON.stringify({
         eventId: 'event123',
-        fullName: 'John Doe',
-        jobTitle: 'Software Engineer',
-        company: 'Tech Corp',
-        email: 'john@example.com',
-        phone: '09171234567',
-        bio: 'I love building cloud solutions.',
-        skills: ['AWS', 'TypeScript'],
-        interests: ['AI', 'Networking'],
-        isPublic: true,
+        template: 'CLASSIC',
+        details: {
+          fullName: 'John Doe',
+          jobTitle: 'Software Engineer',
+          company: 'Tech Corp',
+          email: 'john@example.com',
+          phone: '09171234567',
+          bio: 'I love building cloud solutions.',
+          skills: ['AWS', 'TypeScript'],
+          interests: ['AI', 'Networking'],
+        },
       }),
     };
 
@@ -244,7 +261,9 @@ describe('Networking Business Card Handler', () => {
     expect(body.cardId).toBe('card-123');
     expect(body.userId).toBe('user123');
     expect(body.eventId).toBe('event123');
-    expect(body.fullName).toBe('John Doe');
+    expect(body.template).toBe('CLASSIC');
+    expect(body.details.fullName).toBe('John Doe');
+    expect(body.qrCode.code).toBe('CARD#card-123');
     expect(__mockEventSend).toHaveBeenCalledTimes(1);
   });
 
@@ -257,8 +276,8 @@ describe('Networking Business Card Handler', () => {
       rawPath: '/api/v1/networking/business-card/exchange',
       body: JSON.stringify({
         eventId: 'event123',
-        targetUserId: 'user123',
-        channel: 'PROFILE',
+        recipientId: 'user123',
+        context: 'PROFILE',
       }),
     };
 
@@ -277,10 +296,15 @@ describe('Networking Business Card Handler', () => {
           cardId: 'owner-card',
           userId: 'user123',
           eventId: 'event123',
-          fullName: 'John Doe',
-          skills: [],
-          interests: [],
-          isPublic: true,
+          template: 'CLASSIC',
+          details: {
+            fullName: 'John Doe',
+            skills: [],
+            interests: [],
+          },
+          qrCode: {
+            code: 'CARD#owner-card',
+          },
           createdAt: '2026-03-12T10:00:00.000Z',
           updatedAt: '2026-03-12T10:00:00.000Z',
           GSI1PK: 'EVENT#event123#BUSINESS_CARD',
@@ -288,8 +312,8 @@ describe('Networking Business Card Handler', () => {
           GSI2PK: 'BUSINESS_CARD#USER#user123',
           GSI2SK: 'EVENT#event123',
         },
-      }) // owner card exists
-      .mockResolvedValueOnce({}); // target card missing
+      }) // sender card exists
+      .mockResolvedValueOnce({}); // recipient card missing
 
     const event: any = {
       requestContext: {
@@ -299,8 +323,8 @@ describe('Networking Business Card Handler', () => {
       rawPath: '/api/v1/networking/business-card/exchange',
       body: JSON.stringify({
         eventId: 'event123',
-        targetUserId: 'user456',
-        channel: 'PROFILE',
+        recipientId: 'user456',
+        context: 'PROFILE',
       }),
     };
 
@@ -319,10 +343,15 @@ describe('Networking Business Card Handler', () => {
           cardId: 'owner-card',
           userId: 'user123',
           eventId: 'event123',
-          fullName: 'John Doe',
-          skills: [],
-          interests: [],
-          isPublic: true,
+          template: 'CLASSIC',
+          details: {
+            fullName: 'John Doe',
+            skills: [],
+            interests: [],
+          },
+          qrCode: {
+            code: 'CARD#owner-card',
+          },
           createdAt: '2026-03-12T10:00:00.000Z',
           updatedAt: '2026-03-12T10:00:00.000Z',
           GSI1PK: 'EVENT#event123#BUSINESS_CARD',
@@ -330,7 +359,7 @@ describe('Networking Business Card Handler', () => {
           GSI2PK: 'BUSINESS_CARD#USER#user123',
           GSI2SK: 'EVENT#event123',
         },
-      }) // owner card
+      }) // sender card
       .mockResolvedValueOnce({
         Item: {
           PK: 'USER#user456',
@@ -339,10 +368,15 @@ describe('Networking Business Card Handler', () => {
           cardId: 'target-card',
           userId: 'user456',
           eventId: 'event123',
-          fullName: 'Jane Smith',
-          skills: [],
-          interests: [],
-          isPublic: true,
+          template: 'MODERN',
+          details: {
+            fullName: 'Jane Smith',
+            skills: [],
+            interests: [],
+          },
+          qrCode: {
+            code: 'CARD#target-card',
+          },
           createdAt: '2026-03-12T10:00:00.000Z',
           updatedAt: '2026-03-12T10:00:00.000Z',
           GSI1PK: 'EVENT#event123#BUSINESS_CARD',
@@ -350,9 +384,9 @@ describe('Networking Business Card Handler', () => {
           GSI2PK: 'BUSINESS_CARD#USER#user456',
           GSI2SK: 'EVENT#event123',
         },
-      }) // target card
-      .mockResolvedValueOnce({}) // put owner exchange
-      .mockResolvedValueOnce({}); // put target exchange
+      }) // recipient card
+      .mockResolvedValueOnce({}) // put sender exchange
+      .mockResolvedValueOnce({}); // put recipient exchange
 
     const event: any = {
       requestContext: {
@@ -362,8 +396,8 @@ describe('Networking Business Card Handler', () => {
       rawPath: '/api/v1/networking/business-card/exchange',
       body: JSON.stringify({
         eventId: 'event123',
-        targetUserId: 'user456',
-        channel: 'PROFILE',
+        recipientId: 'user456',
+        context: 'PROFILE',
         message: 'Nice meeting you!',
       }),
     };
@@ -373,7 +407,8 @@ describe('Networking Business Card Handler', () => {
 
     expect(result.statusCode).toBe(201);
     expect(body.exchangeId).toBe('card-123');
-    expect(body.eventId).toBe('event123');
+    expect(body.senderId).toBe('user123');
+    expect(body.recipientId).toBe('user456');
     expect(body.direction).toBe('SENT');
     expect(__mockEventSend).toHaveBeenCalledTimes(1);
   });
@@ -386,18 +421,18 @@ describe('Networking Business Card Handler', () => {
           SK: 'CARD_EXCHANGE#EVENT#event123#2026-03-12T10:00:00.000Z#exchange-1',
           entityType: 'CARD_EXCHANGE',
           exchangeId: 'exchange-1',
-          eventId: 'event123',
           ownerUserId: 'user123',
-          otherUserId: 'user456',
-          ownerCardId: 'owner-card',
-          otherCardId: 'target-card',
+          senderId: 'user123',
+          recipientId: 'user456',
+          senderCardId: 'owner-card',
+          recipientCardId: 'target-card',
+          exchangedAt: '2026-03-12T10:00:00.000Z',
+          context: 'PROFILE',
           direction: 'SENT',
-          channel: 'PROFILE',
-          createdAt: '2026-03-12T10:00:00.000Z',
           GSI1PK: 'EVENT#event123#CARD_EXCHANGE',
-          GSI1SK: 'USER#user123#SENT',
+          GSI1SK: 'USER#user123#SENT#2026-03-12T10:00:00.000Z',
           GSI2PK: 'CARD_EXCHANGE#USER#user123',
-          GSI2SK: 'EVENT#event123#SENT',
+          GSI2SK: 'EVENT#event123#SENT#2026-03-12T10:00:00.000Z',
         },
       ],
     });

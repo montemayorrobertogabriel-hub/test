@@ -1,3 +1,5 @@
+export {};
+
 process.env.MAIN_TABLE_NAME = 'vem-test-main-table';
 process.env.DOMAIN_EVENT_BUS_NAME = 'vem-test-domain-events';
 
@@ -39,13 +41,21 @@ jest.mock('ulid', () => ({
   ulid: jest.fn(() => 'card-123'),
 }));
 
-export {};
-
 const { handler: businessCardHandler } = require('../src/handlers/networking/business-card');
 const { __mockDocSend } = jest.requireMock('@aws-sdk/lib-dynamodb');
 const { __mockEventSend } = jest.requireMock('@aws-sdk/client-eventbridge');
 
 describe('Networking Business Card Handler', () => {
+  let consoleErrorSpy: jest.SpyInstance;
+
+  beforeAll(() => {
+    consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterAll(() => {
+    consoleErrorSpy.mockRestore();
+  });
+
   beforeEach(() => {
     __mockDocSend.mockReset();
     __mockEventSend.mockReset();
@@ -125,6 +135,83 @@ describe('Networking Business Card Handler', () => {
     expect(body.email).toBe('john@example.com');
   });
 
+  test('should return 404 when own business card is not found', async () => {
+    __mockDocSend.mockResolvedValue({});
+
+    const event: any = {
+      requestContext: {
+        http: { method: 'GET' },
+        authorizer: { jwt: { claims: { sub: 'user123' } } },
+      },
+      rawPath: '/api/v1/networking/business-card',
+      queryStringParameters: { eventId: 'event123' },
+    };
+
+    const result: any = await businessCardHandler(event, {} as any, {} as any);
+
+    expect(result.statusCode).toBe(404);
+  });
+
+  test('should return another user business card', async () => {
+    __mockDocSend.mockResolvedValue({
+      Item: {
+        PK: 'USER#user456',
+        SK: 'BUSINESS_CARD#EVENT#event123',
+        entityType: 'BUSINESS_CARD',
+        cardId: 'card-456',
+        userId: 'user456',
+        eventId: 'event123',
+        fullName: 'Jane Smith',
+        jobTitle: 'Product Manager',
+        company: 'Biz Corp',
+        email: 'jane@example.com',
+        phone: '09998887777',
+        skills: ['Strategy'],
+        interests: ['Startups'],
+        isPublic: true,
+        createdAt: '2026-03-12T10:00:00.000Z',
+        updatedAt: '2026-03-12T10:00:00.000Z',
+        GSI1PK: 'EVENT#event123#BUSINESS_CARD',
+        GSI1SK: 'USER#user456',
+        GSI2PK: 'BUSINESS_CARD#USER#user456',
+        GSI2SK: 'EVENT#event123',
+      },
+    });
+
+    const event: any = {
+      requestContext: {
+        http: { method: 'GET' },
+        authorizer: { jwt: { claims: { sub: 'user123' } } },
+      },
+      rawPath: '/api/v1/networking/business-card/user456',
+      queryStringParameters: { eventId: 'event123' },
+    };
+
+    const result: any = await businessCardHandler(event, {} as any, {} as any);
+    const body = JSON.parse(result.body);
+
+    expect(result.statusCode).toBe(200);
+    expect(body.userId).toBe('user456');
+    expect(body.fullName).toBe('Jane Smith');
+  });
+
+  test('should return 404 when target business card is not found by user route', async () => {
+    __mockDocSend.mockResolvedValue({});
+
+    const event: any = {
+      requestContext: {
+        http: { method: 'GET' },
+        authorizer: { jwt: { claims: { sub: 'user123' } } },
+      },
+      rawPath: '/api/v1/networking/business-card/user456',
+      queryStringParameters: { eventId: 'event123' },
+    };
+
+    const result: any = await businessCardHandler(event, {} as any, {} as any);
+
+    expect(result.statusCode).toBe(404);
+  });
+
   test('should upsert current user business card', async () => {
     __mockDocSend
       .mockResolvedValueOnce({}) // getBusinessCard -> no existing card
@@ -187,7 +274,7 @@ describe('Networking Business Card Handler', () => {
           PK: 'USER#user123',
           SK: 'BUSINESS_CARD#EVENT#event123',
           entityType: 'BUSINESS_CARD',
-          cardId: 'card-owner',
+          cardId: 'owner-card',
           userId: 'user123',
           eventId: 'event123',
           fullName: 'John Doe',

@@ -19,9 +19,16 @@
         "lint:fix": "eslint . --ext .ts --fix"
     },
     "dependencies": {
+        "@aws-sdk/client-bedrock-runtime": "^3.1006.0",
+        "@aws-sdk/client-dynamodb": "^3.1006.0",
+        "@aws-sdk/client-eventbridge": "^3.1006.0",
+        "@aws-sdk/lib-dynamodb": "^3.1006.0",
         "aws-cdk-lib": "^2.170.0",
+        "aws-lambda": "^1.0.7",
         "constructs": "^10.4.2",
-        "source-map-support": "^0.5.21"
+        "source-map-support": "^0.5.21",
+        "ulid": "^3.0.2",
+        "zod": "^3.25.76"
     },
     "devDependencies": {
         "@eslint/js": "^9.39.4",

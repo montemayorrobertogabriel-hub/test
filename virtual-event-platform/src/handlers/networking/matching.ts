@@ -189,7 +189,7 @@ Respond with a JSON array of strings only, no other text.`;
     try {
         const response = await bedrockClient.send(
             new InvokeModelCommand({
-                modelId: 'anthropic.claude-3-sonnet-20240229-v1:0',
+                modelId: 'anthropic.claude-3-haiku-20240307-v1:0',
                 contentType: 'application/json',
                 accept: 'application/json',
                 body: JSON.stringify({

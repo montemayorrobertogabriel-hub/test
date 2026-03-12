@@ -1,3 +1,4 @@
+// lib/stacks/auth-stack.ts
 import * as cdk from 'aws-cdk-lib';
 import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as lambda from 'aws-cdk-lib/aws-lambda';
@@ -22,9 +23,13 @@ export class AuthStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: AuthStackProps) {
     super(scope, id, props);
 
+    // ==========================================
+    // PRE-SIGNUP LAMBDA
+    // ==========================================
+
     // Pre-signup Lambda trigger (validation, auto-confirmation for dev)
     const preSignupTrigger = new lambdaNodejs.NodejsFunction(this, 'PreSignupTrigger', {
-      runtime: lambda.Runtime.NODEJS_20_X,
+      runtime: lambda.Runtime.NODEJS_22_X,
       handler: 'handler',
       entry: path.join(__dirname, '../../src/handlers/auth/pre-signup.ts'),
       environment: {
@@ -33,12 +38,17 @@ export class AuthStack extends cdk.Stack {
       timeout: cdk.Duration.seconds(10),
     });
 
+
+    // ==========================================
+    // POST-CONFIRMATION LAMBDA
+    // ==========================================
+
     // Post-confirmation Lambda trigger (create user profile)
     const postConfirmationTrigger = new lambdaNodejs.NodejsFunction(
       this,
       'PostConfirmationTrigger',
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         handler: 'handler',
         entry: path.join(__dirname, '../../src/handlers/auth/post-confirmation.ts'),
         environment: {
@@ -52,12 +62,16 @@ export class AuthStack extends cdk.Stack {
       }
     );
 
+    // ==========================================
+    // PRE-TOKEN LAMBDA
+    // ==========================================
+
     // Pre-token generation trigger (add custom claims)
     const preTokenGenerationTrigger = new lambdaNodejs.NodejsFunction(
       this,
       'PreTokenGenerationTrigger',
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         handler: 'handler',
         entry: path.join(__dirname, '../../src/handlers/auth/pre-token-generation.ts'),
         environment: {

@@ -9,6 +9,7 @@ import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
+import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
 
 import { Construct } from 'constructs';
 import * as path from 'path';
@@ -178,6 +179,17 @@ export class ApiStack extends cdk.Stack {
       }
     );
 
+    const networkingPresenceHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingPresenceHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-presence`,
+        entry: path.join(__dirname, '../../src/handlers/networking/presence.ts'),
+        handler: 'handler',
+      }
+    );
+
     // =====================================================
     // SCHEDULING SERVICE LAMBDAS
     // =====================================================
@@ -253,6 +265,7 @@ export class ApiStack extends cdk.Stack {
       boothHandler,
       leadCaptureHandler,
       networkingHandler,
+      networkingPresenceHandler,
       matchingHandler,
       schedulingHandler,
       chatHandler,
@@ -299,34 +312,98 @@ export class ApiStack extends cdk.Stack {
       },
     });
 
+
+
     // =====================================================
-    // COGNITO AUTHORIZER
+    // COGNITO AUTHORIZER - Replaced with HttpJwtAuthorizer
     // =====================================================
 
-    const authorizer = new apigatewayv2.HttpAuthorizer(
-      this,
+    const authorizer = new HttpJwtAuthorizer(
       'CognitoAuthorizer',
+      `https://cognito-idp.${this.region}.amazonaws.com/${props.userPool.userPoolId}`,
       {
-        httpApi: this.httpApi,
-        authorizerName: 'CognitoAuthorizer',
-        type: apigatewayv2.HttpAuthorizerType.JWT,
-        identitySource: ['$request.header.Authorization'],
-
         jwtAudience: [
           ssm.StringParameter.valueForStringParameter(
             this,
             `/vem/${props.environment}/user-pool-client-id`
           ),
         ],
-
-        jwtIssuer: `https://cognito-idp.${this.region}.amazonaws.com/${props.userPool.userPoolId}`,
       }
     );
 
-    const _authorizationConfig = {
-      authorizationType: apigatewayv2.HttpAuthorizerType.JWT,
+    const authorizationConfig = {
       authorizer,
     };
+
+    // =====================================================
+    // Networking Routes
+    // =====================================================
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/profile',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.PUT,
+        apigatewayv2.HttpMethod.PATCH,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkProfileIntegration',
+        networkingHandler
+      ),
+      ...authorizationConfig,
+    });
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/matches',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'MatchesIntegration',
+        matchingHandler
+      ),
+      ...authorizationConfig,
+    });
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/connections',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'ConnectionsIntegration',
+        networkingHandler
+      ),
+      ...authorizationConfig,
+    });
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/meetings',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'MeetingsIntegration',
+        networkingHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/presence',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.PUT,
+        apigatewayv2.HttpMethod.PATCH,
+        apigatewayv2.HttpMethod.DELETE,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingPresenceIntegration',
+        networkingPresenceHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/presence/{userId}',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingPresenceByUserIntegration',
+        networkingPresenceHandler
+      ),
+      ...authorizationConfig,
+    });
 
     // =====================================================
     // HEALTH CHECK ROUTE

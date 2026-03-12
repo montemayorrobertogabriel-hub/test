@@ -44,7 +44,7 @@ export default [
       // ─────────────────────────────────────
       // TYPESCRIPT RULES
       // ─────────────────────────────────────
-      "no-unused-vars": "off",   // disable base rule for production and for deployment
+      "no-unused-vars": "off",   // remove line -  base rule for production and for deployment
       "@typescript-eslint/no-unused-vars": [
         "warn", // change to error for production
         {
@@ -52,13 +52,21 @@ export default [
           varsIgnorePattern: "^_"
         }
       ],
-
       // ─────────────────────────────────────
       // GENERAL CODE QUALITY
       // ─────────────────────────────────────
       "no-console": "warn", // change to error for production
       "prefer-const": "error",
       "no-var": "error"
+    }
+  },
+
+  {
+    files: ["**/*.test.ts", "**/*.spec.ts"],
+    languageOptions: {
+      globals: {
+        ...globals.jest
+      }
     }
   },
 

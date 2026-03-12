@@ -114,7 +114,7 @@ export class AnalyticsStack extends cdk.Stack {
       logStreamName: 'delivery',
     });
 
-    const deliveryStream = new firehose.CfnDeliveryStream(this, 'AnalyticsDeliveryStream', {
+    const _deliveryStream = new firehose.CfnDeliveryStream(this, 'AnalyticsDeliveryStream', {
       deliveryStreamName: `vem-${props.environment}-analytics-delivery`,
       deliveryStreamType: 'KinesisStreamAsSource',
       kinesisStreamSourceConfiguration: {
@@ -174,7 +174,7 @@ export class AnalyticsStack extends cdk.Stack {
       },
     });
 
-    const eventsTable = new glue.CfnTable(this, 'EventsTable', {
+    const _eventsTable = new glue.CfnTable(this, 'EventsTable', {
       catalogId: this.account,
       databaseName: glueDatabase.ref,
       tableInput: {

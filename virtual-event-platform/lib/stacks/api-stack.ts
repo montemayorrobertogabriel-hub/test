@@ -24,7 +24,7 @@ export interface ApiStackProps extends cdk.StackProps {
 export class ApiStack extends cdk.Stack {
 
   public readonly httpApi: apigatewayv2.HttpApi;
-  public readonly webSocketApi: apigatewayv2.WebSocketApi;
+  public readonly webSocketApi?: apigatewayv2.WebSocketApi;
 
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props);
@@ -190,6 +190,17 @@ export class ApiStack extends cdk.Stack {
       }
     );
 
+    const networkingBusinessCardHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingBusinessCardHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-business-card`,
+        entry: path.join(__dirname, '../../src/handlers/networking/business-card.ts'),
+        handler: 'handler',
+      }
+    );
+
     // =====================================================
     // SCHEDULING SERVICE LAMBDAS
     // =====================================================
@@ -266,6 +277,7 @@ export class ApiStack extends cdk.Stack {
       leadCaptureHandler,
       networkingHandler,
       networkingPresenceHandler,
+      networkingBusinessCardHandler,
       matchingHandler,
       schedulingHandler,
       chatHandler,
@@ -336,7 +348,7 @@ export class ApiStack extends cdk.Stack {
     };
 
     // =====================================================
-    // Networking Routes
+    // Networking API Routes
     // =====================================================
 
     this.httpApi.addRoutes({
@@ -401,6 +413,50 @@ export class ApiStack extends cdk.Stack {
       integration: new apigatewayv2Integrations.HttpLambdaIntegration(
         'NetworkingPresenceByUserIntegration',
         networkingPresenceHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.PUT,
+        apigatewayv2.HttpMethod.PATCH,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardIntegration',
+        networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card/{userId}',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardByUserIntegration',
+        networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card/exchange',
+      methods: [apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardExchangeIntegration',
+        networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card/exchanges',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardExchangesIntegration',
+        networkingBusinessCardHandler
       ),
       ...authorizationConfig,
     });

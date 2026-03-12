@@ -22,7 +22,7 @@ export interface AnalyticsStackProps extends cdk.StackProps {
   environment: 'development' | 'staging' | 'production';
   encryptionKey: kms.IKey;
   domainEventBus: events.IEventBus;
-  mainTable: dynamodb.ITable; // ← moved inside interface (was outside before)
+  mainTable: dynamodb.ITable; 
 }
 
 export class AnalyticsStack extends cdk.Stack {
@@ -32,9 +32,7 @@ export class AnalyticsStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: AnalyticsStackProps) {
     super(scope, id, props);
 
-    // ==========================================
     // DATA LAKE S3 BUCKET
-    // ==========================================
     this.dataLakeBucket = new s3.Bucket(this, 'DataLakeBucket', {
       bucketName: `vem-${props.environment}-data-lake-${this.account}`,
       encryption: s3.BucketEncryption.KMS,
@@ -80,9 +78,7 @@ export class AnalyticsStack extends cdk.Stack {
       autoDeleteObjects: true,
     });
 
-    // ==========================================
     // KINESIS DATA STREAM
-    // ==========================================
     this.analyticsStream = new kinesis.Stream(this, 'AnalyticsStream', {
       streamName: `vem-${props.environment}-analytics`,
       shardCount: props.environment === 'production' ? 4 : 1,
@@ -92,9 +88,7 @@ export class AnalyticsStack extends cdk.Stack {
       streamMode: kinesis.StreamMode.ON_DEMAND,
     });
 
-    // ==========================================
     // KINESIS FIREHOSE TO S3
-    // ==========================================
     const firehoseRole = new iam.Role(this, 'FirehoseRole', {
       assumedBy: new iam.ServicePrincipal('firehose.amazonaws.com'),
     });
@@ -114,7 +108,7 @@ export class AnalyticsStack extends cdk.Stack {
       logStreamName: 'delivery',
     });
 
-    const deliveryStream = new firehose.CfnDeliveryStream(this, 'AnalyticsDeliveryStream', {
+    const _deliveryStream = new firehose.CfnDeliveryStream(this, 'AnalyticsDeliveryStream', {
       deliveryStreamName: `vem-${props.environment}-analytics-delivery`,
       deliveryStreamType: 'KinesisStreamAsSource',
       kinesisStreamSourceConfiguration: {
@@ -163,9 +157,7 @@ export class AnalyticsStack extends cdk.Stack {
       },
     });
 
-    // ==========================================
     // GLUE DATABASE AND TABLES
-    // ==========================================
     const glueDatabase = new glue.CfnDatabase(this, 'GlueDatabase', {
       catalogId: this.account,
       databaseInput: {
@@ -174,7 +166,7 @@ export class AnalyticsStack extends cdk.Stack {
       },
     });
 
-    const eventsTable = new glue.CfnTable(this, 'EventsTable', {
+    const _eventsTable = new glue.CfnTable(this, 'EventsTable', {
       catalogId: this.account,
       databaseName: glueDatabase.ref,
       tableInput: {
@@ -214,9 +206,7 @@ export class AnalyticsStack extends cdk.Stack {
       },
     });
 
-    // ==========================================
     // ATHENA WORKGROUP
-    // ==========================================
     const athenaWorkgroup = new athena.CfnWorkGroup(this, 'AthenaWorkgroup', {
       name: `vem-${props.environment}-analytics`,
       description: 'Workgroup for VEM analytics queries',
@@ -238,14 +228,12 @@ export class AnalyticsStack extends cdk.Stack {
       },
     });
 
-    // ==========================================
     // EVENT INGESTION LAMBDA
-    // ==========================================
     const eventIngestionLambda = new lambdaNodejs.NodejsFunction(
       this,
       'EventIngestionLambda',
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         handler: 'handler',
         entry: path.join(__dirname, '../../src/handlers/analytics/event-ingestion.ts'),
         functionName: `vem-${props.environment}-event-ingestion`,
@@ -273,14 +261,12 @@ export class AnalyticsStack extends cdk.Stack {
       targets: [new targets.LambdaFunction(eventIngestionLambda)],
     });
 
-    // ==========================================
     // REAL-TIME AGGREGATION LAMBDA
-    // ==========================================
     const realTimeAggregationLambda = new lambdaNodejs.NodejsFunction(
       this,
       'RealTimeAggregationLambda',
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         handler: 'handler',
         entry: path.join(
           __dirname,
@@ -313,14 +299,12 @@ export class AnalyticsStack extends cdk.Stack {
       })
     );
 
-    // ==========================================
     // SCHEDULED AGGREGATION LAMBDA
-    // ==========================================
     const scheduledAggregationLambda = new lambdaNodejs.NodejsFunction(
       this,
       'ScheduledAggregationLambda',
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         handler: 'handler',
         entry: path.join(
           __dirname,
@@ -379,14 +363,12 @@ export class AnalyticsStack extends cdk.Stack {
       targets: [new targets.LambdaFunction(scheduledAggregationLambda)],
     });
 
-    // ==========================================
     // REPORT GENERATOR LAMBDA
-    // ==========================================
     const reportGeneratorLambda = new lambdaNodejs.NodejsFunction(
       this,
       'ReportGeneratorLambda',
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
+        runtime: lambda.Runtime.NODEJS_22_X,
         handler: 'handler',
         entry: path.join(
           __dirname,
@@ -426,9 +408,7 @@ export class AnalyticsStack extends cdk.Stack {
       })
     );
 
-    // ==========================================
     // SSM PARAMETERS
-    // ==========================================
     new ssm.StringParameter(this, 'AnalyticsStreamNameParam', {
       parameterName: `/vem/${props.environment}/analytics-stream-name`,
       stringValue: this.analyticsStream.streamName,
@@ -449,9 +429,7 @@ export class AnalyticsStack extends cdk.Stack {
       stringValue: glueDatabase.ref,
     });
 
-    // ==========================================
     // OUTPUTS
-    // ==========================================
     new cdk.CfnOutput(this, 'AnalyticsStreamName', {
       value: this.analyticsStream.streamName,
     });

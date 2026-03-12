@@ -312,6 +312,20 @@ export class ApiStack extends cdk.Stack {
       props.domainEventBus.grantPutEventsTo(handler);
     });
 
+    // Grant Bedrock model invocation permissions only to handlers
+    // that generate AI-powered networking outputs:
+    // - matchingHandler: generates AI match reasons
+    // - networkingEmbeddingGeneratorHandler: generates profile embeddings
+    [matchingHandler, networkingEmbeddingGeneratorHandler].forEach((handler) => {
+      handler.addToRolePolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ['bedrock:InvokeModel'],
+          resources: ['*'],
+        })
+      );
+    });
+
     // =====================================================
     // HTTP API (API Gateway v2)
     // =====================================================

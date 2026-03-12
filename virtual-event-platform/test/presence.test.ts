@@ -40,7 +40,9 @@ jest.mock('ulid', () => ({
   ulid: jest.fn(() => 'presence-123'),
 }));
 
-const { handler } = require('../src/handlers/networking/presence');
+export {};
+
+const { handler: presenceHandler } = require('../src/handlers/networking/presence');
 const { __mockDocSend } = jest.requireMock('@aws-sdk/lib-dynamodb');
 const { __mockEventSend } = jest.requireMock('@aws-sdk/client-eventbridge');
 
@@ -60,7 +62,7 @@ describe('Networking Presence Handler', () => {
       queryStringParameters: { eventId: 'event123' },
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await presenceHandler(event, {} as any, {} as any);
 
     expect(result.statusCode).toBe(401);
   });
@@ -75,7 +77,7 @@ describe('Networking Presence Handler', () => {
       queryStringParameters: {},
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await presenceHandler(event, {} as any, {} as any);
 
     expect(result.statusCode).toBe(400);
   });
@@ -115,7 +117,7 @@ describe('Networking Presence Handler', () => {
       queryStringParameters: { eventId: 'event123' },
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await presenceHandler(event, {} as any, {} as any);
     const body = JSON.parse(result.body);
 
     expect(result.statusCode).toBe(200);
@@ -136,7 +138,7 @@ describe('Networking Presence Handler', () => {
       queryStringParameters: { eventId: 'event123' },
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await presenceHandler(event, {} as any, {} as any);
 
     expect(result.statusCode).toBe(404);
   });
@@ -160,7 +162,7 @@ describe('Networking Presence Handler', () => {
       }),
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await presenceHandler(event, {} as any, {} as any);
     const body = JSON.parse(result.body);
 
     expect(result.statusCode).toBe(200);
@@ -212,7 +214,7 @@ describe('Networking Presence Handler', () => {
       queryStringParameters: { eventId: 'event123' },
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await presenceHandler(event, {} as any, {} as any);
     const body = JSON.parse(result.body);
 
     expect(result.statusCode).toBe(200);

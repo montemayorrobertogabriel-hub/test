@@ -15,6 +15,7 @@ import * as kms from 'aws-cdk-lib/aws-kms';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
 import * as logs from 'aws-cdk-lib/aws-logs';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
+import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { Construct } from 'constructs';
 import * as path from 'path';
 
@@ -22,7 +23,7 @@ export interface AnalyticsStackProps extends cdk.StackProps {
   environment: 'development' | 'staging' | 'production';
   encryptionKey: kms.IKey;
   domainEventBus: events.IEventBus;
-  mainTable: dynamodb.ITable; 
+  mainTable: dynamodb.ITable;
 }
 
 export class AnalyticsStack extends cdk.Stack {
@@ -32,9 +33,14 @@ export class AnalyticsStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: AnalyticsStackProps) {
     super(scope, id, props);
 
+    // COST-ALLOCATION TAGS
+    cdk.Tags.of(this).add('Project', 'VEM');
+    cdk.Tags.of(this).add('Environment', props.environment);
+    cdk.Tags.of(this).add('Owner', 'platform-team');
+
     // DATA LAKE S3 BUCKET
     this.dataLakeBucket = new s3.Bucket(this, 'DataLakeBucket', {
-      bucketName: `vem-${props.environment}-data-lake-${this.account}`,
+      bucketName: `vem-s3-data-lake-${props.environment}-${this.account}`,
       encryption: s3.BucketEncryption.KMS,
       encryptionKey: props.encryptionKey,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -63,9 +69,9 @@ export class AnalyticsStack extends cdk.Stack {
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
 
-    // Athena query results bucket
+    // ATHENA RESULTS BUCKET
     const athenaResultsBucket = new s3.Bucket(this, 'AthenaResultsBucket', {
-      bucketName: `vem-${props.environment}-athena-results-${this.account}`,
+      bucketName: `vem-s3-athena-results-${props.environment}-${this.account}`,
       encryption: s3.BucketEncryption.KMS,
       encryptionKey: props.encryptionKey,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -80,16 +86,16 @@ export class AnalyticsStack extends cdk.Stack {
 
     // KINESIS DATA STREAM
     this.analyticsStream = new kinesis.Stream(this, 'AnalyticsStream', {
-      streamName: `vem-${props.environment}-analytics`,
-      shardCount: props.environment === 'production' ? 4 : 1,
+      streamName: `vem-analytics-stream-${props.environment}`,
       retentionPeriod: cdk.Duration.days(7),
       encryption: kinesis.StreamEncryption.KMS,
       encryptionKey: props.encryptionKey,
       streamMode: kinesis.StreamMode.ON_DEMAND,
     });
 
-    // KINESIS FIREHOSE TO S3
+    // KINESIS FIREHOSE ROLE
     const firehoseRole = new iam.Role(this, 'FirehoseRole', {
+      roleName: `vem-role-firehose-${props.environment}`,
       assumedBy: new iam.ServicePrincipal('firehose.amazonaws.com'),
     });
 
@@ -97,8 +103,9 @@ export class AnalyticsStack extends cdk.Stack {
     this.analyticsStream.grantRead(firehoseRole);
     props.encryptionKey.grantEncryptDecrypt(firehoseRole);
 
+    // FIREHOSE LOG GROUP
     const firehoseLogGroup = new logs.LogGroup(this, 'FirehoseLogGroup', {
-      logGroupName: `/vem/${props.environment}/firehose`,
+      logGroupName: `/vem/logs/firehose-${props.environment}`,
       retention: logs.RetentionDays.ONE_MONTH,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
@@ -108,8 +115,9 @@ export class AnalyticsStack extends cdk.Stack {
       logStreamName: 'delivery',
     });
 
+    // KINESIS FIREHOSE TO S3
     const _deliveryStream = new firehose.CfnDeliveryStream(this, 'AnalyticsDeliveryStream', {
-      deliveryStreamName: `vem-${props.environment}-analytics-delivery`,
+      deliveryStreamName: `vem-firehose-analytics-${props.environment}`,
       deliveryStreamType: 'KinesisStreamAsSource',
       kinesisStreamSourceConfiguration: {
         kinesisStreamArn: this.analyticsStream.streamArn,
@@ -208,7 +216,7 @@ export class AnalyticsStack extends cdk.Stack {
 
     // ATHENA WORKGROUP
     const athenaWorkgroup = new athena.CfnWorkGroup(this, 'AthenaWorkgroup', {
-      name: `vem-${props.environment}-analytics`,
+      name: `vem-athena-analytics-${props.environment}`,
       description: 'Workgroup for VEM analytics queries',
       state: 'ENABLED',
       workGroupConfiguration: {
@@ -221,7 +229,7 @@ export class AnalyticsStack extends cdk.Stack {
         },
         enforceWorkGroupConfiguration: true,
         publishCloudWatchMetricsEnabled: true,
-        bytesScannedCutoffPerQuery: 10737418240, // 10 GB limit
+        bytesScannedCutoffPerQuery: 10737418240, // 10 GB limit per query
         engineVersion: {
           selectedEngineVersion: 'Athena engine version 3',
         },
@@ -229,16 +237,25 @@ export class AnalyticsStack extends cdk.Stack {
     });
 
     // EVENT INGESTION LAMBDA
+    const eventIngestionDLQ = new sqs.Queue(this, 'EventIngestionDLQ', {
+      queueName: `vem-event-ingestion-dlq-${props.environment}`,
+      encryptionMasterKey: props.encryptionKey,
+    });
+
     const eventIngestionLambda = new lambdaNodejs.NodejsFunction(
       this,
       'EventIngestionLambda',
       {
         runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
         handler: 'handler',
         entry: path.join(__dirname, '../../src/handlers/analytics/event-ingestion.ts'),
-        functionName: `vem-${props.environment}-event-ingestion`,
+        functionName: `vem-event-ingestion-lambda-${props.environment}`,
         timeout: cdk.Duration.seconds(30),
         memorySize: 512,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        deadLetterQueue: eventIngestionDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           KINESIS_STREAM_NAME: this.analyticsStream.streamName,
@@ -254,7 +271,7 @@ export class AnalyticsStack extends cdk.Stack {
 
     new events.Rule(this, 'IngestAllEventsRule', {
       eventBus: props.domainEventBus,
-      ruleName: `vem-${props.environment}-ingest-all-events`,
+      ruleName: `vem-ingest-all-events-rule-${props.environment}`,
       eventPattern: {
         source: ['vem.'],
       },
@@ -262,19 +279,29 @@ export class AnalyticsStack extends cdk.Stack {
     });
 
     // REAL-TIME AGGREGATION LAMBDA
+    // Reads from Kinesis and writes aggregated counters to DynamoDB.
+    const realTimeAggregationDLQ = new sqs.Queue(this, 'RealTimeAggregationDLQ', {
+      queueName: `vem-realtime-aggregation-dlq-${props.environment}`,
+      encryptionMasterKey: props.encryptionKey,
+    });
+
     const realTimeAggregationLambda = new lambdaNodejs.NodejsFunction(
       this,
       'RealTimeAggregationLambda',
       {
         runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
         handler: 'handler',
         entry: path.join(
           __dirname,
           '../../src/handlers/analytics/real-time-aggregation.ts'
         ),
-        functionName: `vem-${props.environment}-realtime-aggregation`,
+        functionName: `vem-realtime-aggregation-lambda-${props.environment}`,
         timeout: cdk.Duration.minutes(1),
         memorySize: 1024,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        deadLetterQueue: realTimeAggregationDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -286,7 +313,8 @@ export class AnalyticsStack extends cdk.Stack {
       }
     );
 
-    props.mainTable.grantReadWriteData(realTimeAggregationLambda);
+    // Least-privilege: aggregation only writes counters — no read access needed.
+    props.mainTable.grantWriteData(realTimeAggregationLambda);
 
     realTimeAggregationLambda.addEventSource(
       new lambdaEventSources.KinesisEventSource(this.analyticsStream, {
@@ -300,19 +328,29 @@ export class AnalyticsStack extends cdk.Stack {
     );
 
     // SCHEDULED AGGREGATION LAMBDA
+    // Reads from S3/Athena and writes hourly aggregates back to DynamoDB.
+    const scheduledAggregationDLQ = new sqs.Queue(this, 'ScheduledAggregationDLQ', {
+      queueName: `vem-scheduled-aggregation-dlq-${props.environment}`,
+      encryptionMasterKey: props.encryptionKey,
+    });
+
     const scheduledAggregationLambda = new lambdaNodejs.NodejsFunction(
       this,
       'ScheduledAggregationLambda',
       {
         runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
         handler: 'handler',
         entry: path.join(
           __dirname,
           '../../src/handlers/analytics/scheduled-aggregation.ts'
         ),
-        functionName: `vem-${props.environment}-scheduled-aggregation`,
+        functionName: `vem-scheduled-aggregation-lambda-${props.environment}`,
         timeout: cdk.Duration.minutes(5),
         memorySize: 1024,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        deadLetterQueue: scheduledAggregationDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -358,25 +396,36 @@ export class AnalyticsStack extends cdk.Stack {
     );
 
     new events.Rule(this, 'HourlyAggregationRule', {
-      ruleName: `vem-${props.environment}-hourly-aggregation`,
+      ruleName: `vem-hourly-aggregation-rule-${props.environment}`,
       schedule: events.Schedule.rate(cdk.Duration.hours(1)),
       targets: [new targets.LambdaFunction(scheduledAggregationLambda)],
     });
 
-    // REPORT GENERATOR LAMBDA
+    // REPORT GENERATOR LAMBDA 
+    // Reads from DynamoDB and S3/Athena to generate reports; does not write
+    // back to DynamoDB so only read access is granted.
+    const reportGeneratorDLQ = new sqs.Queue(this, 'ReportGeneratorDLQ', {
+      queueName: `vem-report-generator-dlq-${props.environment}`,
+      encryptionMasterKey: props.encryptionKey,
+    });
+
     const reportGeneratorLambda = new lambdaNodejs.NodejsFunction(
       this,
       'ReportGeneratorLambda',
       {
         runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
         handler: 'handler',
         entry: path.join(
           __dirname,
           '../../src/handlers/analytics/report-generator.ts'
         ),
-        functionName: `vem-${props.environment}-report-generator`,
+        functionName: `vem-report-generator-lambda-${props.environment}`,
         timeout: cdk.Duration.minutes(10),
         memorySize: 2048,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        deadLetterQueue: reportGeneratorDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -390,7 +439,9 @@ export class AnalyticsStack extends cdk.Stack {
       }
     );
 
-    props.mainTable.grantReadWriteData(reportGeneratorLambda);
+    // Least-privilege: report generation reads data and writes report files to
+    // S3 but does not mutate DynamoDB records.
+    props.mainTable.grantReadData(reportGeneratorLambda);
     this.dataLakeBucket.grantReadWrite(reportGeneratorLambda);
     athenaResultsBucket.grantReadWrite(reportGeneratorLambda);
 
@@ -429,7 +480,7 @@ export class AnalyticsStack extends cdk.Stack {
       stringValue: glueDatabase.ref,
     });
 
-    // OUTPUTS
+    // STACK OUTPUTS
     new cdk.CfnOutput(this, 'AnalyticsStreamName', {
       value: this.analyticsStream.streamName,
     });

@@ -1,5 +1,5 @@
 // src/handlers/analytics/report-generator.ts
-import { APIGatewayProxyHandlerV2, APIGatewayProxyEventV2 } from 'aws-lambda';
+import { APIGatewayProxyEventV2 } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient, GetCommand, UpdateCommand,
@@ -20,7 +20,7 @@ import {
   REPORT_TYPES, ReportType, ReportStatus,
   success, error,
 } from '../../shared/utils/types';
-
+const { getCorsHeaders } = require("../../shared/utils/cors");
 // Clients
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
@@ -53,7 +53,6 @@ const GenerateReportSchema = z.object({
   }).optional(),
 });
 
-// getUserId — typed directly against APIGatewayProxyEventV2
 function getUserId(event: APIGatewayProxyEventV2): string | undefined {
   // API Gateway v2 JWT authorizer stores claims here
   const claims = (
@@ -65,31 +64,60 @@ function getUserId(event: APIGatewayProxyEventV2): string | undefined {
 }
 
 // Handler
-export const handler: APIGatewayProxyHandlerV2 = async (event) => {
-  const userId = getUserId(event);
-  if (!userId) return error('Unauthorized', 401);
+exports.handler = async (event) => {
+  const origin = event.headers?.origin || event.headers?.Origin;
+  const corsHeaders = getCorsHeaders(origin);
 
-  const method = event.requestContext.http.method;
-  const path   = event.rawPath;
-
-  // POST /api/v1/analytics/reports
-  if (method === 'POST' && path.endsWith('/reports')) {
-    return generateReport(userId, event.body);
+  if (event.httpMethod === "OPTIONS") {
+    return buildResponse(200, corsHeaders, {
+      message: "CORS preflight successful.",
+    });
   }
 
-  // GET /api/v1/analytics/reports/{reportId}
-  const getMatch = path.match(/\/reports\/([^/]+)$/);
-  if (method === 'GET' && getMatch) return getReport(getMatch[1], userId);
+  try {
+    const path =
+      event.resource || event.path || event.requestContext?.resourcePath;
+    const method = event.httpMethod;
 
-  // GET /api/v1/analytics/reports/{reportId}/download 
-  const downloadMatch = path.match(/\/reports\/([^/]+)\/download$/);
-  if (method === 'GET' && downloadMatch) return downloadReport(downloadMatch[1], userId);
+    console.log("Debug - Path:", path, "Method:", method);
+    
+    const userId = getUserId(event);
+    if (!userId) {
+      return buildResponse(401, corsHeaders, {
+        error: "Unauthorized",
+      });
+    }
 
-  // GET /api/v1/analytics/events/{eventId}/reports
-  const listMatch = path.match(/\/events\/([^/]+)\/reports$/);
-  if (method === 'GET' && listMatch) return listReports(listMatch[1], userId);
+    switch (true) {
+      case method === "POST" && path === "/api/v1/analytics/reports":
+        return await generateReport(event, userId);
 
-  return error('Route not found', 404);
+      case method === "GET" &&
+        (path === "/api/v1/analytics/reports/{reportId}" ||
+          (path?.includes("/api/v1/analytics/reports/") && 
+           !path?.includes("/download"))):
+        return await getReport(event, userId);
+
+      case method === "GET" && path === "/api/v1/analytics/reports/{reportId}/download":
+        return await downloadReport(event, userId);
+
+      case method === "GET" && path === "/api/v1/analytics/events/{eventId}/reports":
+        return await listReports(event, userId);
+
+      default:
+        console.log("No matching route found for:", method, path);
+        return buildResponse(404, corsHeaders, {
+          error: "Endpoint not found",
+          debug: { path, method },
+        });
+    }
+  } catch (error) {
+    console.error("Analytics error:", error);
+    return buildResponse(500, corsHeaders, {
+      error: "Internal server error",
+      message: error.message,
+    });
+  }
 };
 
 // generateReport
@@ -460,4 +488,15 @@ async function pollQueryExecution(
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function buildResponse(statusCode, headers, body) {
+  return {
+    statusCode,
+    headers: {
+      "Content-Type": "application/json",
+      ...headers,
+    },
+    body: JSON.stringify(body),
+  };
 }

@@ -1,10 +1,10 @@
-// src/handlers/analytics/event-ingestion.ts
 import { EventBridgeEvent, Handler } from 'aws-lambda';
 import { KinesisClient, PutRecordCommand } from '@aws-sdk/client-kinesis';
 
-const kinesisClient = new KinesisClient({});
-const KINESIS_STREAM_NAME = process.env.KINESIS_STREAM_NAME!;
-const ENVIRONMENT = process.env.ENVIRONMENT!;
+const getStreamName = () => process.env.KINESIS_STREAM_NAME!;
+const getEnvironment = () => process.env.ENVIRONMENT!;
+
+export const kinesisClient = new KinesisClient({});
 
 interface AnalyticsRecord {
   event_id: string;
@@ -23,6 +23,7 @@ interface AnalyticsRecord {
 
 export const handler: Handler<EventBridgeEvent<string, Record<string, unknown>>> = async (event) => {
   const detail = event.detail as Record<string, unknown>;
+  const ENVIRONMENT = getEnvironment();
 
   const record: AnalyticsRecord = {
     event_id: event.id,
@@ -43,7 +44,7 @@ export const handler: Handler<EventBridgeEvent<string, Record<string, unknown>>>
 
   await kinesisClient.send(
     new PutRecordCommand({
-      StreamName: KINESIS_STREAM_NAME,
+      StreamName: getStreamName(),
       Data: Buffer.from(JSON.stringify(record)),
       PartitionKey: partitionKey,
     })
@@ -64,6 +65,6 @@ function buildMetadata(event: EventBridgeEvent<string, Record<string, unknown>>)
   return {
     account: event.account,
     region: event.region,
-    environment: ENVIRONMENT,
+    environment: getEnvironment(),
   };
 }

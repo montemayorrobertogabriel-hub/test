@@ -276,3 +276,75 @@ export function getUserId(
   const claims = event.requestContext?.authorizer?.jwt?.claims;
   return claims?.sub ?? claims?.['cognito:username'];
 }
+
+
+/**
+ * Get environment-specific CORS origins
+ * @param {string} environment - The environment (dev, test, main, prod)
+ * @returns {string[]} Array of allowed origins for the environment
+ */
+function getEnvironmentSpecificOrigins(environment) {
+  switch (environment) {
+    case "dev":
+      return [
+        "http://localhost:3000",
+        "https://dev.d7lfjl08q2msh.amplifyapp.com",
+        "https://dev.dhl46beo5g96k.amplifyapp.com",
+        "https://dev.d2735wom8i0r3a.amplifyapp.com"
+      ];
+    case "test":
+      return [
+        "http://localhost:3000",
+        "https://test.d7lfjl08q2msh.amplifyapp.com",
+        "https://test.d2735wom8i0r3a.amplifyapp.com"
+      ];
+    case "main":
+      return [
+        "https://test.d1udhu6rlsjknv.amplifyapp.com",
+        "https://sosyalgenius.com",
+      ];
+    case "prod":
+      return ["https://sosyalgenius.com"];
+    default:
+      return [
+        "http://localhost:3000",
+        "https://test.d2735wom8i0r3a.amplifyapp.com",
+        "https://test.d7lfjl08q2msh.amplifyapp.com",
+        "https://dev.d2735wom8i0r3a.amplifyapp.com",
+        "https://sosyalgenius.com",
+      ];
+  }
+}
+
+/**
+ * Get allowed origins for current environment
+ * @returns {string[]} Array of allowed origins
+ */
+function getAllowedOrigins() {
+  const environment = process.env.NODE_ENV || process.env.ENVIRONMENT || "dev";
+  return getEnvironmentSpecificOrigins(environment);
+}
+
+/**
+ * Generate CORS headers for response
+ * @param {string} origin - Request origin
+ * @returns {Object} CORS headers object
+ */
+function getCorsHeaders(origin) {
+  const allowedOrigins = getAllowedOrigins();
+  return {
+    "Access-Control-Allow-Origin": allowedOrigins.includes(origin)
+      ? origin
+      : allowedOrigins[0],
+    "Access-Control-Allow-Headers":
+      "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
+    "Access-Control-Allow-Methods": "OPTIONS,POST,GET,PATCH,DELETE,PUT",
+    "Access-Control-Allow-Credentials": "true",
+  };
+}
+
+module.exports = {
+  getEnvironmentSpecificOrigins,
+  getAllowedOrigins,
+  getCorsHeaders,
+};

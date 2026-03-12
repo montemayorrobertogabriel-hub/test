@@ -4,6 +4,9 @@ info:
   description: On-demand analytics report generation and retrieval for the Virtual Events Platform.
   version: 1.0.0
 
+tags:
+  - name: Analytics
+
 servers:
   - url: https://{apiId}.execute-api.{region}.amazonaws.com/api/v1/analytics
     description: AWS API Gateway
@@ -20,6 +23,7 @@ paths:
 
   /reports:
     post:
+      tags: [Analytics]
       summary: Generate a new report
       description: Creates a new report request. Returns 202 immediately while processing runs asynchronously via Athena.
       operationId: generateReport
@@ -50,6 +54,7 @@ paths:
 
   /reports/{reportId}:
     get:
+      tags: [Analytics]
       summary: Get report metadata
       description: Returns the current status and metadata of a report. Only accessible by the user who requested it.
       operationId: getReport
@@ -71,6 +76,7 @@ paths:
 
   /reports/{reportId}/download:
     get:
+      tags: [Analytics]
       summary: Download a completed report
       description: Returns a 1-hour pre-signed S3 URL to download the report JSON. Report must be in COMPLETED status.
       operationId: downloadReport
@@ -104,6 +110,7 @@ paths:
 
   /events/{eventId}/reports:
     get:
+      tags: [Analytics]
       summary: List reports for an event
       description: Returns all reports requested by the authenticated user for a specific event, sorted by most recent first.
       operationId: listReports

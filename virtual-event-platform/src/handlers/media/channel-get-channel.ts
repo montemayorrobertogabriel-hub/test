@@ -8,9 +8,6 @@ import {
 const ivsClient = new IvsClient({});
 
 const ENVIRONMENT = process.env.ENVIRONMENT ?? "dev";
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
 export interface GetChannelPayload {
   arn: string;
   includeStreamKey?: boolean;
@@ -20,8 +17,6 @@ export interface LambdaResponse {
   statusCode: number;
   body: string;
 }
-
-// ─── Core Logic ───────────────────────────────────────────────────────────────
 
 export async function getChannel(
   payload: GetChannelPayload
@@ -74,8 +69,6 @@ export async function getChannel(
     }),
   };
 }
-
-// ─── Lambda Entry Point ───────────────────────────────────────────────────────
 
 export const handler = async (
   event: GetChannelPayload

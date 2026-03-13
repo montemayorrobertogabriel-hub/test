@@ -8,8 +8,6 @@ const ivsClient = new IvsClient({});
 
 const ENVIRONMENT = process.env.ENVIRONMENT ?? "dev";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
 export interface ListChannelsPayload {
   filterByName?: string;
   filterByRecordingConfigurationArn?: string;
@@ -21,8 +19,6 @@ export interface LambdaResponse {
   statusCode: number;
   body: string;
 }
-
-// ─── Core Logic ───────────────────────────────────────────────────────────────
 
 export async function listChannels(
   payload: ListChannelsPayload
@@ -55,8 +51,6 @@ export async function listChannels(
     }),
   };
 }
-
-// ─── Lambda Entry Point ───────────────────────────────────────────────────────
 
 export const handler = async (
   event: ListChannelsPayload

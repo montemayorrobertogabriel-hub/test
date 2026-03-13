@@ -14,9 +14,6 @@ const eventBridgeClient = new EventBridgeClient({});
 const ENVIRONMENT = process.env.ENVIRONMENT ?? "dev";
 const RECORDING_CONFIG_ARN = process.env.RECORDING_CONFIG_ARN ?? "";
 const DOMAIN_EVENT_BUS_NAME = process.env.DOMAIN_EVENT_BUS_NAME ?? "";
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
 export interface CreateChannelPayload {
   name: string;
   type?: "BASIC" | "STANDARD" | "ADVANCED_SD" | "ADVANCED_HD";
@@ -30,8 +27,6 @@ export interface LambdaResponse {
   statusCode: number;
   body: string;
 }
-
-// ─── Core Logic ───────────────────────────────────────────────────────────────
 
 export async function createChannel(
   payload: CreateChannelPayload
@@ -96,8 +91,6 @@ export async function createChannel(
     }),
   };
 }
-
-// ─── Lambda Entry Point ───────────────────────────────────────────────────────
 
 export const handler = async (
   event: CreateChannelPayload

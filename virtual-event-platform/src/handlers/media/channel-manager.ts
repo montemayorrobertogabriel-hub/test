@@ -3,9 +3,6 @@ import { deleteChannel, DeleteChannelPayload } from "./channel-delete-channel";
 import { getChannel, GetChannelPayload } from "./channel-get-channel";
 import { listChannels, ListChannelsPayload } from "./channel-list-channels";
 import { updateChannel, UpdateChannelPayload } from "./channel-update-channel";
-
-// ─── Types ────────────────────────────────────────────────────────────────────
-
 interface CreateChannelRequest {
   action: "CREATE_CHANNEL";
   payload: CreateChannelPayload;
@@ -43,8 +40,6 @@ interface LambdaResponse {
   body: string;
 }
 
-// ─── Error Classifier ─────────────────────────────────────────────────────────
-
 function classifyError(
   err: unknown
 ): { statusCode: number; error: string } | null {
@@ -57,8 +52,6 @@ function classifyError(
     return { statusCode: 422, error: e.message };
   return null;
 }
-
-// ─── Main Handler ─────────────────────────────────────────────────────────────
 
 export const handler = async (
   event: ChannelManagerRequest

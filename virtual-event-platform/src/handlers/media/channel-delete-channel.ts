@@ -15,8 +15,6 @@ const eventBridgeClient = new EventBridgeClient({});
 const ENVIRONMENT = process.env.ENVIRONMENT ?? "dev";
 const DOMAIN_EVENT_BUS_NAME = process.env.DOMAIN_EVENT_BUS_NAME ?? "";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
 export interface DeleteChannelPayload {
   arn: string;
 }
@@ -25,8 +23,6 @@ export interface LambdaResponse {
   statusCode: number;
   body: string;
 }
-
-// ─── Core Logic ───────────────────────────────────────────────────────────────
 
 export async function deleteChannel(
   payload: DeleteChannelPayload
@@ -72,8 +68,6 @@ export async function deleteChannel(
     }),
   };
 }
-
-// ─── Lambda Entry Point ───────────────────────────────────────────────────────
 
 export const handler = async (
   event: DeleteChannelPayload

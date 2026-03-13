@@ -1,6 +1,7 @@
 // src/handlers/scheduling/__tests__/sessions.test.ts
 // Unit tests for the sessions module.
-// Covers session CRUD, conflict detection, registration, waitlist promotion, and calendar.
+// Covers session CRUD, conflict detection, registration, and waitlist promotion.
+// Calendar tests have moved to calendar.test.ts.
 
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
@@ -11,7 +12,7 @@ import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge
 import {
     createSession, listSessions, getSession, updateSession, deleteSession,
     registerAttendee, unregisterAttendee,
-    getCalendar, SessionStatus, RegistrationStatus, SessionType,
+    SessionStatus, RegistrationStatus, SessionType,
 } from '../sessions';
 
 const ddbMock = mockClient(DynamoDBDocumentClient);
@@ -26,6 +27,11 @@ process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
 beforeEach(() => {
     ddbMock.reset();
     ebMock.reset();
+});
+
+afterAll(() => {
+    docClient.destroy();
+    eventBridgeClient.destroy();
 });
 
 // Reusable fake session to avoid repeating the same object in every test
@@ -369,48 +375,3 @@ describe('unregisterAttendee', () => {
     });
 });
 
-// ─────────────────────────────────────────────
-// getCalendar
-// ─────────────────────────────────────────────
-describe('getCalendar', () => {
-    it('should return sessions grouped by day', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [
-                { ...fakeSession, sessionId: 'session-1', timeSlot: { startTime: '2026-04-01T09:00:00Z', endTime: '2026-04-01T10:00:00Z', timezone: 'UTC' } },
-                { ...fakeSession, sessionId: 'session-2', timeSlot: { startTime: '2026-04-01T14:00:00Z', endTime: '2026-04-01T15:00:00Z', timezone: 'UTC' } },
-                { ...fakeSession, sessionId: 'session-3', timeSlot: { startTime: '2026-04-02T09:00:00Z', endTime: '2026-04-02T10:00:00Z', timezone: 'UTC' } },
-            ],
-        });
-
-        const result = await getCalendar(docClient, 'event-123');
-
-        expect(result.days).toHaveLength(2);
-        expect(result.days[0].date).toBe('2026-04-01');
-        expect(result.days[0].sessionCount).toBe(2);
-        expect(result.days[1].date).toBe('2026-04-02');
-        expect(result.days[1].sessionCount).toBe(1);
-        expect(result.totalSessions).toBe(3);
-    });
-
-    it('should exclude cancelled sessions from the calendar', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [
-                { ...fakeSession, sessionId: 'session-1', status: SessionStatus.SCHEDULED },
-                { ...fakeSession, sessionId: 'session-2', status: SessionStatus.CANCELLED },
-            ],
-        });
-
-        const result = await getCalendar(docClient, 'event-123');
-
-        expect(result.totalSessions).toBe(1);
-        expect(result.days[0].sessionCount).toBe(1);
-    });
-
-    it('should default timezone to UTC when not provided', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [fakeSession] });
-
-        const result = await getCalendar(docClient, 'event-123');
-
-        expect(result.timezone).toBe('UTC');
-    });
-});

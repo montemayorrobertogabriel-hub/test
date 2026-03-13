@@ -2,6 +2,7 @@
 // Unit tests for the tracks module.
 // We mock DynamoDB and EventBridge so no real AWS calls are made during testing.
 
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import 'aws-sdk-client-mock-jest';
 import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
@@ -14,7 +15,6 @@ const ddbMock = mockClient(DynamoDBDocumentClient);
 const ebMock = mockClient(EventBridgeClient);
 
 // Create fake client instances to pass into our functions
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const eventBridgeClient = new EventBridgeClient({});
 
@@ -26,6 +26,11 @@ process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
 beforeEach(() => {
   ddbMock.reset();
   ebMock.reset();
+});
+
+afterAll(() => {
+  docClient.destroy();
+  eventBridgeClient.destroy();
 });
 
 // ─────────────────────────────────────────────

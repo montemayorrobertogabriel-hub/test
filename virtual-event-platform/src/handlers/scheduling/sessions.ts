@@ -6,7 +6,7 @@ import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand, GetCom
 import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import { ulid } from 'ulid';
 import { z } from 'zod';
-import { publishDomainEvent } from './api';
+import { publishDomainEvent } from './event-publisher';
 import { validateSessionSlot, checkSpeakerConflict } from './conflict-detector';
 import { getSpeaker } from './speakers';
 
@@ -560,34 +560,4 @@ export async function listRegistrations(
   return (result.Items || []) as SessionRegistration[];
 }
 
-// Returns the full schedule for an event, grouped by day.
-// Cancelled sessions are excluded from the calendar.
-export async function getCalendar(
-  docClient: DynamoDBDocumentClient,
-  eventId: string,
-  timezone?: string
-): Promise<any> {
-  const sessions = await listSessions(docClient, eventId);
-  const calendar: Record<string, Session[]> = {};
-
-  for (const session of sessions) {
-    if (session.status === SessionStatus.CANCELLED) continue;
-    // Group by date (YYYY-MM-DD)
-    const date = new Date(session.timeSlot.startTime).toISOString().split('T')[0];
-    if (!calendar[date]) calendar[date] = [];
-    calendar[date].push(session);
-  }
-
-  return {
-    eventId,
-    timezone: timezone || 'UTC',
-    days: Object.entries(calendar)
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([date, daySessions]) => ({
-        date,
-        sessions: daySessions,
-        sessionCount: daySessions.length,
-      })),
-    totalSessions: sessions.filter((s) => s.status !== SessionStatus.CANCELLED).length,
-  };
-}
+// getCalendar has been moved to calendar.ts

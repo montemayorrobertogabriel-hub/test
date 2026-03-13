@@ -6,7 +6,7 @@ import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand, Delete
 import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import { ulid } from 'ulid';
 import { z } from 'zod';
-import { publishDomainEvent } from './api';
+import { publishDomainEvent } from './event-publisher';
 
 const TABLE_NAME = process.env.MAIN_TABLE_NAME!;
 

@@ -2,6 +2,7 @@
 // Unit tests for the speakers module.
 // We mock DynamoDB and EventBridge so no real AWS calls are made during testing.
 
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import 'aws-sdk-client-mock-jest';
 import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
@@ -12,7 +13,6 @@ import { createSpeaker, listSpeakers, getSpeaker, updateSpeaker, linkUserToSpeak
 const ddbMock = mockClient(DynamoDBDocumentClient);
 const ebMock = mockClient(EventBridgeClient);
 
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
 const eventBridgeClient = new EventBridgeClient({});
 
@@ -22,6 +22,11 @@ process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
 beforeEach(() => {
   ddbMock.reset();
   ebMock.reset();
+});
+
+afterAll(() => {
+  docClient.destroy();
+  eventBridgeClient.destroy();
 });
 
 // A reusable fake speaker to avoid repeating the same object in every test

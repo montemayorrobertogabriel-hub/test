@@ -1,4 +1,4 @@
-// src/handlers/scheduling/conflict-detector.ts
+
 // This file handles all scheduling conflict detection logic.
 // It checks whether a speaker or track is already booked during a given time slot.
 // These functions are called automatically when a session is created or updated.

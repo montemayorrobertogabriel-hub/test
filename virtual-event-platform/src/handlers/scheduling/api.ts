@@ -6,7 +6,7 @@
 import { APIGatewayProxyHandlerV2, APIGatewayProxyResultV2 } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
-import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import { z } from 'zod';
 
 import { createTrack, listTracks, updateTrack, deleteTrack, CreateTrackSchema, UpdateTrackSchema } from './tracks';
@@ -14,8 +14,10 @@ import { createSpeaker, listSpeakers, getSpeaker, updateSpeaker, linkUserToSpeak
 import {
   createSession, listSessions, getSession, updateSession, deleteSession,
   assignSpeakerToSession, registerAttendee, unregisterAttendee, listRegistrations,
-  getCalendar, CreateSessionSchema, UpdateSessionSchema,
+  CreateSessionSchema, UpdateSessionSchema,
 } from './sessions';
+import { getCalendar } from './calendar';
+import { publishDomainEvent } from './event-publisher';
 
 // Set up the DynamoDB and EventBridge clients
 const dynamoClient = new DynamoDBClient({});
@@ -24,8 +26,6 @@ const docClient = DynamoDBDocumentClient.from(dynamoClient, {
 });
 const eventBridgeClient = new EventBridgeClient({});
 
-// These environment variables are injected by the CDK stack at deploy time
-const EVENT_BUS_NAME = process.env.DOMAIN_EVENT_BUS_NAME!;
 
 // Gets the logged-in user's ID from the JWT token in the request
 function getUserIdFromEvent(event: any): string {
@@ -43,28 +43,6 @@ function createResponse(statusCode: number, body: any): APIGatewayProxyResultV2 
     },
     body: JSON.stringify(body),
   };
-}
-
-// Publishes a domain event to EventBridge so other services can react to changes.
-// This is exported so tracks.ts, speakers.ts, and sessions.ts can use it too.
-export async function publishDomainEvent(
-  client: EventBridgeClient,
-  eventType: string,
-  detail: any
-): Promise<void> {
-  await client.send(
-    new PutEventsCommand({
-      Entries: [
-        {
-          EventBusName: EVENT_BUS_NAME,
-          Source: 'vem.scheduling',
-          DetailType: eventType,
-          Detail: JSON.stringify(detail),
-          Time: new Date(),
-        },
-      ],
-    })
-  );
 }
 
 // Main Lambda handler — this is the entry point called by API Gateway.

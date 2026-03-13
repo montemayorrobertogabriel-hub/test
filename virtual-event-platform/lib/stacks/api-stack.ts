@@ -26,7 +26,6 @@ export class ApiStack extends cdk.Stack {
 
   public readonly httpApi: apigatewayv2.HttpApi;
   public readonly webSocketApi?: apigatewayv2.WebSocketApi;
-  public readonly webSocketApi!: apigatewayv2.WebSocketApi;
 
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props);

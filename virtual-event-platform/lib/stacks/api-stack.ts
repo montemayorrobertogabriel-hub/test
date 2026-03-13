@@ -222,6 +222,28 @@ export class ApiStack extends cdk.Stack {
       }
     );
 
+    const networkingInteractionsHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingInteractionsHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-interactions`,
+        entry: path.join(__dirname, '../../src/handlers/networking/interactions.ts'),
+        handler: 'handler',
+      }
+    );
+
+    const networkingMatchFeedbackHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingMatchFeedbackHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-match-feedback`,
+        entry: path.join(__dirname, '../../src/handlers/networking/match-feedback.ts'),
+        handler: 'handler',
+      }
+    );
+
     // =====================================================
     // SCHEDULING SERVICE LAMBDAS
     // =====================================================
@@ -300,6 +322,8 @@ export class ApiStack extends cdk.Stack {
       networkingPresenceHandler,
       networkingBusinessCardHandler,
       networkingEmbeddingGeneratorHandler,
+      networkingInteractionsHandler,
+      networkingMatchFeedbackHandler,
       matchingHandler,
       schedulingHandler,
       chatHandler,
@@ -506,6 +530,26 @@ export class ApiStack extends cdk.Stack {
       integration: new apigatewayv2Integrations.HttpLambdaIntegration(
         'NetworkingProfileEmbeddingIntegration',
         networkingEmbeddingGeneratorHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/interactions',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingInteractionsIntegration',
+        networkingInteractionsHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/matches/{matchId}/feedback',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingMatchFeedbackIntegration',
+        networkingMatchFeedbackHandler
       ),
       ...authorizationConfig,
     });

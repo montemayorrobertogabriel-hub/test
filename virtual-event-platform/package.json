@@ -1,53 +1,53 @@
 {
-    "name": "virtual-events-platform-infra",
-    "version": "1.0.0",
-    "description": "AWS CDK Infrastructure for Virtual Events Management Platform",
-    "scripts": {
-        "build": "tsc",
-        "watch": "tsc -w",
-        "test": "node --experimental-vm-modules node_modules/.bin/jest",
-        "cdk": "cdk",
-        "synth": "cdk synth",
-        "deploy:dev": "cdk deploy --all -c environment=development --require-approval never",
-        "deploy:staging": "cdk deploy --all -c environment=staging --require-approval broadening",
-        "deploy:prod": "cdk deploy --all -c environment=production --require-approval broadening",
-        "diff:dev": "cdk diff -c environment=development",
-        "diff:staging": "cdk diff -c environment=staging",
-        "diff:prod": "cdk diff -c environment=production",
-        "destroy:dev": "cdk destroy --all -c environment=development --force",
-        "lint": "eslint . --ext .ts",
-        "lint:fix": "eslint . --ext .ts --fix"
-    },
-    "dependencies": {
-        "@aws-sdk/client-bedrock-runtime": "^3.1006.0",
-        "@aws-sdk/client-dynamodb": "^3.1006.0",
-        "@aws-sdk/client-eventbridge": "^3.1006.0",
-        "@aws-sdk/lib-dynamodb": "^3.1006.0",
-        "aws-cdk-lib": "^2.170.0",
-        "aws-lambda": "^1.0.7",
-        "constructs": "^10.4.2",
-        "source-map-support": "^0.5.21",
-        "ulid": "^3.0.2",
-        "zod": "^3.25.76"
-    },
-    "devDependencies": {
-        "@eslint/js": "^9.39.4",
-        "@jest/globals": "^29.7.0",
-        "@types/jest": "^29.5.14",
-        "@types/node": "^22.10.0",
-        "@typescript-eslint/eslint-plugin": "^8.57.0",
-        "@typescript-eslint/parser": "^8.57.0",
-        "aws-cdk": "^2.170.0",
-        "aws-sdk-client-mock": "^4.0.2",
-        "eslint": "^9.39.4",
-        "eslint-plugin-security": "^4.0.0",
-        "globals": "^17.4.0",
-        "jest": "^29.7.0",
-        "ts-jest": "^29.4.6",
-        "typescript": "^5.7.0",
-        "typescript-eslint": "^8.57.0"
-    },
-    "engines": {
-        "node": ">=20.0.0"
-    }
+  "name": "virtual-events-platform-infra",
+  "version": "1.0.0",
+  "description": "AWS CDK Infrastructure for Virtual Events Management Platform",
+  "scripts": {
+    "build": "tsc",
+    "watch": "tsc -w",
+    "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js",
+    "cdk": "cdk",
+    "synth": "cdk synth",
+    "deploy:dev": "cdk deploy --all -c environment=development --require-approval never",
+    "deploy:staging": "cdk deploy --all -c environment=staging --require-approval broadening",
+    "deploy:prod": "cdk deploy --all -c environment=production --require-approval broadening",
+    "diff:dev": "cdk diff -c environment=development",
+    "diff:staging": "cdk diff -c environment=staging",
+    "diff:prod": "cdk diff -c environment=production",
+    "destroy:dev": "cdk destroy --all -c environment=development --force",
+    "lint": "eslint . --ext .ts",
+    "lint:fix": "eslint . --ext .ts --fix"
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1006.0",
+    "@aws-sdk/client-dynamodb": "^3.1006.0",
+    "@aws-sdk/client-eventbridge": "^3.1006.0",
+    "@aws-sdk/lib-dynamodb": "^3.1006.0",
+    "aws-cdk-lib": "^2.170.0",
+    "aws-lambda": "^1.0.7",
+    "constructs": "^10.4.2",
+    "source-map-support": "^0.5.21",
+    "ulid": "^3.0.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.4",
+    "@jest/globals": "^29.7.0",
+    "@types/jest": "^29.5.14",
+    "@types/node": "^22.10.0",
+    "@typescript-eslint/eslint-plugin": "^8.57.0",
+    "@typescript-eslint/parser": "^8.57.0",
+    "aws-cdk": "^2.170.0",
+    "aws-sdk-client-mock": "^4.0.2",
+    "eslint": "^9.39.4",
+    "eslint-plugin-security": "^4.0.0",
+    "globals": "^17.4.0",
+    "jest": "^29.7.0",
+    "ts-jest": "^29.4.6",
+    "typescript": "^5.7.0",
+    "typescript-eslint": "^8.57.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
 }

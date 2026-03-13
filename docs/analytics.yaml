@@ -1,0 +1,448 @@
+openapi: 3.0.3
+info:
+  title: Virtual Events Platform – Analytics API
+  description: On-demand analytics report generation and retrieval for the Virtual Events Platform.
+  version: 1.0.0
+
+tags:
+  - name: Analytics
+
+servers:
+  - url: https://{apiId}.execute-api.{region}.amazonaws.com/api/v1/analytics
+    description: AWS API Gateway
+    variables:
+      apiId:
+        default: your-api-id
+      region:
+        default: ap-southeast-1
+
+security:
+  - CognitoJWT: []
+
+paths:
+
+  /reports:
+    post:
+      tags: [Analytics]
+      summary: Generate a new report
+      description: Creates a new report request. Returns 202 immediately while processing runs asynchronously via Athena.
+      operationId: generateReport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateReportRequest'
+            example:
+              reportType: ATTENDANCE
+              eventId: event-01JPHXYZ
+              periodStart: "2026-03-12T00:00:00Z"
+              periodEnd: "2026-03-12T01:00:00Z"
+              filters:
+                boothIds: ["booth-1", "booth-2"]
+      responses:
+        "202":
+          description: Report accepted and processing started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerateReportResponse'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /reports/{reportId}:
+    get:
+      tags: [Analytics]
+      summary: Get report metadata
+      description: Returns the current status and metadata of a report. Only accessible by the user who requested it.
+      operationId: getReport
+      parameters:
+        - $ref: '#/components/parameters/reportId'
+      responses:
+        "200":
+          description: Report metadata retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportMetadata'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /reports/{reportId}/download:
+    get:
+      tags: [Analytics]
+      summary: Download a completed report
+      description: Returns a 1-hour pre-signed S3 URL to download the report JSON.
+      operationId: downloadReport
+      parameters:
+        - $ref: '#/components/parameters/reportId'
+      responses:
+        "200":
+          description: Pre-signed download URL generated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadReportResponse'
+        "400":
+          description: Report is not ready yet or output unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /events/{eventId}/reports:
+    get:
+      tags: [Analytics]
+      summary: List reports for an event
+      description: Returns all reports requested by the authenticated user for a specific event.
+      operationId: listReports
+      parameters:
+        - $ref: '#/components/parameters/eventId'
+      responses:
+        "200":
+          description: List of reports retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListReportsResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+
+  securitySchemes:
+    CognitoJWT:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    reportId:
+      name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: 01JPHXYZ123ABC
+
+    eventId:
+      name: eventId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: event-01JPHXYZ
+
+  schemas:
+
+    GenerateReportRequest:
+      type: object
+      required: [reportType, eventId, periodStart, periodEnd]
+      properties:
+        reportType:
+          $ref: '#/components/schemas/ReportType'
+        eventId:
+          type: string
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+        parameters:
+          type: object
+          additionalProperties: true
+        filters:
+          type: object
+          properties:
+            boothIds:
+              type: array
+              items:
+                type: string
+
+    GenerateReportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reportId:
+              type: string
+            status:
+              $ref: '#/components/schemas/ReportStatus'
+            requestedAt:
+              type: string
+              format: date-time
+
+    ReportMetadata:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reportId:
+              type: string
+            eventId:
+              type: string
+            requestedBy:
+              type: string
+            reportType:
+              $ref: '#/components/schemas/ReportType'
+            status:
+              $ref: '#/components/schemas/ReportStatus'
+            requestedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+            s3Location:
+              type: string
+            summary:
+              type: object
+              additionalProperties: true
+
+    DownloadReportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reportId:
+              type: string
+            downloadUrl:
+              type: string
+              format: uri
+            expiresIn:
+              type: integer
+
+    ListReportsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reports:
+              type: array
+              items:
+                $ref: '#/components/schemas/ReportMetadata'
+            total:
+              type: integer
+
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        error:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+
+    ReportType:
+      type: string
+      enum:
+        - ATTENDANCE
+        - REVENUE
+        - ENGAGEMENT
+        - LEADS
+        - EXHIBITOR_ROI
+        - SESSION_FEEDBACK
+        - NETWORKING
+        - CUSTOM
+
+    ReportStatus:
+      type: string
+      enum:
+        - PENDING
+        - PROCESSING
+        - COMPLETED
+        - FAILED
+
+    TimeSeries:
+      type: array
+      items:
+        type: object
+        properties:
+          timestamp:
+            type: string
+            format: date-time
+          value:
+            type: number
+
+    Money:
+      type: object
+      properties:
+        amount:
+          type: number
+        currency:
+          type: string
+
+    FunnelMetrics:
+      type: object
+      properties:
+        impressions:
+          type: number
+        visits:
+          type: number
+        engagements:
+          type: number
+        leads:
+          type: number
+        conversions:
+          type: number
+
+    RegistrationMetrics:
+      type: object
+      properties:
+        totalRegistrations:
+          type: number
+        ticketsSold:
+          type: object
+          additionalProperties:
+            type: number
+        registrationsByDay:
+          $ref: '#/components/schemas/TimeSeries'
+        conversionRate:
+          type: number
+        attendanceByDay:
+          $ref: '#/components/schemas/TimeSeries'
+        attendanceByHour:
+          $ref: '#/components/schemas/TimeSeries'
+        checkInRate:
+          type: number
+        abandonmentRate:
+          type: number
+
+    AttendanceMetrics:
+      type: object
+      properties:
+        peakConcurrent:
+          type: number
+        totalUniqueAttendees:
+          type: number
+        avgSessionDuration:
+          type: number
+        totalPollVotes:
+          type: number
+        avgBoothVisitDuration:
+          type: number
+        networkingMeetings:
+          type: number
+        contentDownloads:
+          type: number
+        checkInRate:
+          type: number
+
+    EngagementMetrics:
+      type: object
+      properties:
+        totalChatMessages:
+          type: number
+        totalQuestionsAsked:
+          type: number
+        totalPollVotes:
+          type: number
+        avgBoothVisitDuration:
+          type: number
+        networkingMeetings:
+          type: number
+        contentDownloads:
+          type: number
+
+    RevenueMetrics:
+      type: object
+      properties:
+        grossRevenue:
+          $ref: '#/components/schemas/Money'
+        netRevenue:
+          $ref: '#/components/schemas/Money'
+        refunds:
+          $ref: '#/components/schemas/Money'
+        revenueByTicketType:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+        revenueByDay:
+          $ref: '#/components/schemas/TimeSeries'
+
+    VisitMetrics:
+      type: object
+      properties:
+        totalVisits:
+          type: number
+        uniqueVisitors:
+          type: number
+        avgDuration:
+          type: number
+        visitsByHour:
+          $ref: '#/components/schemas/TimeSeries'
+        bounceRate:
+          type: number
+
+    LeadMetrics:
+      type: object
+      properties:
+        totalLeads:
+          type: number
+        qualifiedLeads:
+          type: number
+        avgLeadScore:
+          type: number
+        leadsBySource:
+          type: object
+          additionalProperties:
+            type: number
+        conversionFunnel:
+          $ref: '#/components/schemas/FunnelMetrics'
+
+  responses:
+    BadRequest:
+      description: Invalid request body or parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    Unauthorized:
+      description: Missing or invalid JWT token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    Forbidden:
+      description: Authenticated user does not own this resource
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

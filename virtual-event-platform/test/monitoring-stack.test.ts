@@ -5,6 +5,7 @@ import * as kinesis from 'aws-cdk-lib/aws-kinesis';
 import * as apigatewayv2 from 'aws-cdk-lib/aws-apigatewayv2';
 import * as events from 'aws-cdk-lib/aws-events';
 import { MonitoringStack } from '../lib/stacks/monitoring-stack';
+import { describe, beforeAll, test, expect } from '@jest/globals';
 
 describe('MonitoringStack', () => {
   let template: Template;

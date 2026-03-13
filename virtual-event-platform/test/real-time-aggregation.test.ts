@@ -19,7 +19,7 @@ jest.mock('@aws-sdk/lib-dynamodb', () => ({
 process.env.MAIN_TABLE_NAME = 'test-table';
 
 // Import handler AFTER all mocks are registered
-// eslint-disable-next-line @typescript-eslint/no-require-imports
+ 
 const { handler } = require('../src/handlers/analytics/real-time-aggregation');
 
 // Fixtures & Helpers

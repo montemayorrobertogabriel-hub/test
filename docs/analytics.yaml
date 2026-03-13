@@ -78,7 +78,7 @@ paths:
     get:
       tags: [Analytics]
       summary: Download a completed report
-      description: Returns a 1-hour pre-signed S3 URL to download the report JSON. Report must be in COMPLETED status.
+      description: Returns a 1-hour pre-signed S3 URL to download the report JSON.
       operationId: downloadReport
       parameters:
         - $ref: '#/components/parameters/reportId'
@@ -89,12 +89,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DownloadReportResponse'
-              example:
-                success: true
-                data:
-                  reportId: 01JPHXYZ
-                  downloadUrl: "https://s3.amazonaws.com/vem-data-lake/reports/..."
-                  expiresIn: 3600
         "400":
           description: Report is not ready yet or output unavailable
           content:
@@ -112,7 +106,7 @@ paths:
     get:
       tags: [Analytics]
       summary: List reports for an event
-      description: Returns all reports requested by the authenticated user for a specific event, sorted by most recent first.
+      description: Returns all reports requested by the authenticated user for a specific event.
       operationId: listReports
       parameters:
         - $ref: '#/components/parameters/eventId'
@@ -133,7 +127,6 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
-      description: Cognito-issued JWT token. Claims must include `sub` or `cognito:username`.
 
   parameters:
     reportId:
@@ -142,7 +135,6 @@ components:
       required: true
       schema:
         type: string
-      description: ULID of the report
       example: 01JPHXYZ123ABC
 
     eventId:
@@ -151,7 +143,6 @@ components:
       required: true
       schema:
         type: string
-      description: ID of the event
       example: event-01JPHXYZ
 
   schemas:
@@ -161,11 +152,9 @@ components:
       required: [reportType, eventId, periodStart, periodEnd]
       properties:
         reportType:
-          type: string
-          enum: [ATTENDANCE, REVENUE, ENGAGEMENT, LEADS, EXHIBITOR_ROI, SESSION_FEEDBACK, NETWORKING, CUSTOM]
+          $ref: '#/components/schemas/ReportType'
         eventId:
           type: string
-          minLength: 1
         periodStart:
           type: string
           format: date-time
@@ -175,19 +164,10 @@ components:
         parameters:
           type: object
           additionalProperties: true
-          description: Required for CUSTOM report type — must include `customQuery` field
         filters:
           type: object
           properties:
             boothIds:
-              type: array
-              items:
-                type: string
-            sessionIds:
-              type: array
-              items:
-                type: string
-            userIds:
               type: array
               items:
                 type: string
@@ -197,16 +177,13 @@ components:
       properties:
         success:
           type: boolean
-          example: true
         data:
           type: object
           properties:
             reportId:
               type: string
-              example: 01JPHXYZ123ABC
             status:
-              type: string
-              example: PENDING
+              $ref: '#/components/schemas/ReportStatus'
             requestedAt:
               type: string
               format: date-time
@@ -216,7 +193,6 @@ components:
       properties:
         success:
           type: boolean
-          example: true
         data:
           type: object
           properties:
@@ -227,11 +203,9 @@ components:
             requestedBy:
               type: string
             reportType:
-              type: string
-              enum: [ATTENDANCE, REVENUE, ENGAGEMENT, LEADS, EXHIBITOR_ROI, SESSION_FEEDBACK, NETWORKING, CUSTOM]
+              $ref: '#/components/schemas/ReportType'
             status:
-              type: string
-              enum: [PENDING, PROCESSING, COMPLETED, FAILED]
+              $ref: '#/components/schemas/ReportStatus'
             requestedAt:
               type: string
               format: date-time
@@ -259,14 +233,12 @@ components:
               format: uri
             expiresIn:
               type: integer
-              example: 3600
 
     ListReportsResponse:
       type: object
       properties:
         success:
           type: boolean
-          example: true
         data:
           type: object
           properties:
@@ -276,20 +248,175 @@ components:
                 $ref: '#/components/schemas/ReportMetadata'
             total:
               type: integer
-              example: 3
 
     ErrorResponse:
       type: object
       properties:
         success:
           type: boolean
-          example: false
         error:
           type: string
         details:
           type: array
           items:
             type: object
+
+    ReportType:
+      type: string
+      enum:
+        - ATTENDANCE
+        - REVENUE
+        - ENGAGEMENT
+        - LEADS
+        - EXHIBITOR_ROI
+        - SESSION_FEEDBACK
+        - NETWORKING
+        - CUSTOM
+
+    ReportStatus:
+      type: string
+      enum:
+        - PENDING
+        - PROCESSING
+        - COMPLETED
+        - FAILED
+
+    TimeSeries:
+      type: array
+      items:
+        type: object
+        properties:
+          timestamp:
+            type: string
+            format: date-time
+          value:
+            type: number
+
+    Money:
+      type: object
+      properties:
+        amount:
+          type: number
+        currency:
+          type: string
+
+    FunnelMetrics:
+      type: object
+      properties:
+        impressions:
+          type: number
+        visits:
+          type: number
+        engagements:
+          type: number
+        leads:
+          type: number
+        conversions:
+          type: number
+
+    RegistrationMetrics:
+      type: object
+      properties:
+        totalRegistrations:
+          type: number
+        ticketsSold:
+          type: object
+          additionalProperties:
+            type: number
+        registrationsByDay:
+          $ref: '#/components/schemas/TimeSeries'
+        conversionRate:
+          type: number
+        attendanceByDay:
+          $ref: '#/components/schemas/TimeSeries'
+        attendanceByHour:
+          $ref: '#/components/schemas/TimeSeries'
+        checkInRate:
+          type: number
+        abandonmentRate:
+          type: number
+
+    AttendanceMetrics:
+      type: object
+      properties:
+        peakConcurrent:
+          type: number
+        totalUniqueAttendees:
+          type: number
+        avgSessionDuration:
+          type: number
+        totalPollVotes:
+          type: number
+        avgBoothVisitDuration:
+          type: number
+        networkingMeetings:
+          type: number
+        contentDownloads:
+          type: number
+        checkInRate:
+          type: number
+
+    EngagementMetrics:
+      type: object
+      properties:
+        totalChatMessages:
+          type: number
+        totalQuestionsAsked:
+          type: number
+        totalPollVotes:
+          type: number
+        avgBoothVisitDuration:
+          type: number
+        networkingMeetings:
+          type: number
+        contentDownloads:
+          type: number
+
+    RevenueMetrics:
+      type: object
+      properties:
+        grossRevenue:
+          $ref: '#/components/schemas/Money'
+        netRevenue:
+          $ref: '#/components/schemas/Money'
+        refunds:
+          $ref: '#/components/schemas/Money'
+        revenueByTicketType:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+        revenueByDay:
+          $ref: '#/components/schemas/TimeSeries'
+
+    VisitMetrics:
+      type: object
+      properties:
+        totalVisits:
+          type: number
+        uniqueVisitors:
+          type: number
+        avgDuration:
+          type: number
+        visitsByHour:
+          $ref: '#/components/schemas/TimeSeries'
+        bounceRate:
+          type: number
+
+    LeadMetrics:
+      type: object
+      properties:
+        totalLeads:
+          type: number
+        qualifiedLeads:
+          type: number
+        avgLeadScore:
+          type: number
+        leadsBySource:
+          type: object
+          additionalProperties:
+            type: number
+        conversionFunnel:
+          $ref: '#/components/schemas/FunnelMetrics'
 
   responses:
     BadRequest:
@@ -298,18 +425,21 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+
     Unauthorized:
       description: Missing or invalid JWT token
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+
     Forbidden:
       description: Authenticated user does not own this resource
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+
     NotFound:
       description: Resource not found
       content:

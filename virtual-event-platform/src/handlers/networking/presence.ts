@@ -1,4 +1,7 @@
-import { APIGatewayProxyHandlerV2 } from 'aws-lambda';
+import {
+  APIGatewayProxyEventV2WithJWTAuthorizer,
+  APIGatewayProxyStructuredResultV2,
+} from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient,
@@ -13,6 +16,7 @@ import {
 } from '@aws-sdk/client-eventbridge';
 import { ulid } from 'ulid';
 import { z } from 'zod';
+import { createResponse, getUserIdFromEvent } from '../../shared/utils/http';
 
 const dynamoClient = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(dynamoClient, {
@@ -63,22 +67,6 @@ interface PresenceRecord {
   GSI2SK: string;
 }
 
-function getUserIdFromEvent(event: any): string | undefined {
-  const claims = event.requestContext?.authorizer?.jwt?.claims;
-  return claims?.sub || claims?.['cognito:username'];
-}
-
-function createResponse(statusCode: number, body: unknown) {
-  return {
-    statusCode,
-    headers: {
-      'Content-Type': 'application/json',
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-    },
-    body: JSON.stringify(body),
-  };
-}
 
 function buildPresenceKeys(userId: string, eventId: string) {
   return {
@@ -309,15 +297,19 @@ async function listPresenceByUsers(
   return items.filter((item): item is PresenceRecord => Boolean(item));
 }
 
-export const handler: APIGatewayProxyHandlerV2 = async (event) => {
+export const handler = async (
+  event: APIGatewayProxyEventV2WithJWTAuthorizer
+): Promise<APIGatewayProxyStructuredResultV2> => {
   try {
+    const userId = getUserIdFromEvent(event);
     const method = event.requestContext.http.method;
     const path = event.rawPath;
-    const userId = getUserIdFromEvent(event);
 
     if (!userId) {
       return createResponse(401, { error: 'Unauthorized' });
     }
+
+    const eventId = event.queryStringParameters?.eventId;
 
     // GET /api/v1/networking/presence?eventId=...&status=...&userIds=u1,u2
     if (path.match(/\/api\/v1\/networking\/presence$/) && method === 'GET') {

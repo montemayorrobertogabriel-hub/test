@@ -1,4 +1,7 @@
-import { APIGatewayProxyHandlerV2 } from 'aws-lambda';
+import {
+  APIGatewayProxyEventV2WithJWTAuthorizer,
+  APIGatewayProxyStructuredResultV2,
+} from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
     DynamoDBDocumentClient,
@@ -16,6 +19,7 @@ import {
     PutEventsCommand,
 } from '@aws-sdk/client-eventbridge';
 import { ulid } from 'ulid';
+import { createResponse, getUserIdFromEvent } from '../../shared/utils/http';
 
 const dynamoClient = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(dynamoClient);
@@ -52,22 +56,6 @@ interface NetworkingProfile {
     interests: string[];
     goals: { type: string; description: string }[];
     openToNetworking: boolean;
-}
-
-function getUserIdFromEvent(event: any): string {
-    const claims = event.requestContext?.authorizer?.jwt?.claims;
-    return claims?.sub || claims?.['cognito:username'];
-}
-
-function createResponse(statusCode: number, body: any) {
-    return {
-        statusCode,
-        headers: {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*',
-        },
-        body: JSON.stringify(body),
-    };
 }
 
 async function publishDomainEvent(eventType: string, source: string, detail: any) {
@@ -410,11 +398,19 @@ async function getMatches(userId: string, eventId: string): Promise<any[]> {
     );
 }
 
-export const handler: APIGatewayProxyHandlerV2 = async (event) => {
-    try {
-        const userId = getUserIdFromEvent(event);
-        const method = event.requestContext.http.method;
-        const path = event.rawPath;
+export const handler = async (
+  event: APIGatewayProxyEventV2WithJWTAuthorizer
+): Promise<APIGatewayProxyStructuredResultV2> => {
+  try {
+    const userId = getUserIdFromEvent(event);
+    const method = event.requestContext.http.method;
+    const path = event.rawPath;
+
+    if (!userId) {
+      return createResponse(401, { error: 'Unauthorized' });
+    }
+
+    const eventId = event.queryStringParameters?.eventId;
 
         // Get match suggestions
         if (path.match(/\/api\/v1\/networking\/matches$/) && method === 'GET') {

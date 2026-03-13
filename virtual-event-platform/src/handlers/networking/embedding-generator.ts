@@ -1,6 +1,6 @@
 import {
-    APIGatewayProxyEventV2,
-    APIGatewayProxyStructuredResultV2,
+  APIGatewayProxyEventV2WithJWTAuthorizer,
+  APIGatewayProxyStructuredResultV2,
 } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
@@ -16,6 +16,7 @@ import {
     EventBridgeClient,
     PutEventsCommand,
 } from '@aws-sdk/client-eventbridge';
+import { createResponse, getUserIdFromEvent } from '../../shared/utils/http';
 
 const dynamoClient = new DynamoDBClient({});
 const docClient = DynamoDBDocumentClient.from(dynamoClient);
@@ -67,24 +68,6 @@ interface NetworkingProfile {
     embeddingError?: string;
 }
 
-function getUserIdFromEvent(event: any): string {
-    const claims = event.requestContext?.authorizer?.jwt?.claims;
-    return claims?.sub || claims?.['cognito:username'];
-}
-
-function createResponse(
-    statusCode: number,
-    body: unknown
-): APIGatewayProxyStructuredResultV2 {
-    return {
-        statusCode,
-        headers: {
-            'Content-Type': 'application/json',
-            'Access-Control-Allow-Origin': '*',
-        },
-        body: JSON.stringify(body),
-    };
-}
 
 async function publishDomainEvent(eventType: string, source: string, detail: unknown) {
     await eventBridgeClient.send(
@@ -265,7 +248,7 @@ function toEmbeddingMetadata(profile: NetworkingProfile) {
 }
 
 export const handler = async (
-    event: APIGatewayProxyEventV2
+    event: APIGatewayProxyEventV2WithJWTAuthorizer
 ): Promise<APIGatewayProxyStructuredResultV2> => {
     try {
         const userId = getUserIdFromEvent(event);

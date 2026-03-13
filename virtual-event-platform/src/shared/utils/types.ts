@@ -283,7 +283,7 @@ export function getUserId(
  * @param {string} environment - The environment (dev, test, main, prod)
  * @returns {string[]} Array of allowed origins for the environment
  */
-function getEnvironmentSpecificOrigins(environment) {
+function getEnvironmentSpecificOrigins(environment: string): string[] {
   switch (environment) {
     case "dev":
       return [
@@ -326,11 +326,11 @@ function getAllowedOrigins() {
 }
 
 /**
- * Generate CORS headers for response
+ * Generate CORS headers for response 
  * @param {string} origin - Request origin
  * @returns {Object} CORS headers object
  */
-function getCorsHeaders(origin) {
+function getCorsHeaders(origin: string): Record<string, string> {
   const allowedOrigins = getAllowedOrigins();
   return {
     "Access-Control-Allow-Origin": allowedOrigins.includes(origin)

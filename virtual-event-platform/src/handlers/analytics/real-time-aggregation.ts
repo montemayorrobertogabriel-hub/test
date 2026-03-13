@@ -26,50 +26,50 @@ interface AnalyticsRecord {
 const EVENT_METRIC_MAP: Record<string, Array<{ pk: (r: AnalyticsRecord) => string; metric: string }>> = {
   OrderCreated: [
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'orders_created' },
-    { pk: () => 'GLOBAL#METRICS', metric: 'orders_created' },
+    { pk: () => 'GLOBAL#METRICS',               metric: 'orders_created' },
   ],
   TicketCheckedIn: [
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'check_ins' },
-    { pk: () => 'GLOBAL#METRICS', metric: 'check_ins' },
+    { pk: () => 'GLOBAL#METRICS',               metric: 'check_ins' },
   ],
   BoothVisitStarted: [
-    { pk: (r) => `BOOTH#${r.booth_id}`, metric: 'visits' },
+    { pk: (r) => `BOOTH#${r.booth_id}`,         metric: 'visits' },
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'booth_visits' },
   ],
   BoothVisitEnded: [
-    { pk: (r) => `BOOTH#${r.booth_id}`, metric: 'completed_visits' },
+    { pk: (r) => `BOOTH#${r.booth_id}`,         metric: 'completed_visits' },
   ],
   LeadCaptured: [
-    { pk: (r) => `BOOTH#${r.booth_id}`, metric: 'leads_captured' },
+    { pk: (r) => `BOOTH#${r.booth_id}`,         metric: 'leads_captured' },
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'total_leads' },
-    { pk: () => 'GLOBAL#METRICS', metric: 'leads_captured' },
+    { pk: () => 'GLOBAL#METRICS',               metric: 'leads_captured' },
   ],
   ConnectionAccepted: [
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'connections_made' },
-    { pk: () => 'GLOBAL#METRICS', metric: 'connections_made' },
+    { pk: () => 'GLOBAL#METRICS',               metric: 'connections_made' },
   ],
   MeetingScheduled: [
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'meetings_scheduled' },
-    { pk: () => 'GLOBAL#METRICS', metric: 'meetings_scheduled' },
+    { pk: () => 'GLOBAL#METRICS',               metric: 'meetings_scheduled' },
   ],
   ChatMessageSent: [
-    { pk: (r) => `SESSION#${r.session_id}`, metric: 'messages_sent' },
-    { pk: () => 'GLOBAL#METRICS', metric: 'messages_sent' },
+    { pk: (r) => `SESSION#${r.session_id}`,     metric: 'messages_sent' },
+    { pk: () => 'GLOBAL#METRICS',               metric: 'messages_sent' },
   ],
   QuestionSubmitted: [
-    { pk: (r) => `SESSION#${r.session_id}`, metric: 'questions_submitted' },
+    { pk: (r) => `SESSION#${r.session_id}`,     metric: 'questions_submitted' },
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'questions_submitted' },
   ],
   PollVoted: [
-    { pk: (r) => `SESSION#${r.session_id}`, metric: 'poll_votes' },
+    { pk: (r) => `SESSION#${r.session_id}`,     metric: 'poll_votes' },
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'poll_votes' },
   ],
   SessionStarted: [
-    { pk: (r) => `SESSION#${r.session_id}`, metric: 'session_started' },
+    { pk: (r) => `SESSION#${r.session_id}`,     metric: 'session_started' },
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'sessions_started' },
   ],
   AttendeeJoinedSession: [
-    { pk: (r) => `SESSION#${r.session_id}`, metric: 'attendees_joined' },
+    { pk: (r) => `SESSION#${r.session_id}`,     metric: 'attendees_joined' },
     { pk: (r) => `EVENT#${r.event_context_id}`, metric: 'session_attendances' },
   ],
 };
@@ -120,8 +120,7 @@ async function processRecord(record: AnalyticsRecord): Promise<void> {
   if (record.user_id && record.event_context_id) {
     updates.push(trackUniqueUser(record.event_context_id, record.user_id, hourBucket));
   }
-
-  await Promise.allSettled(updates);
+  await Promise.all(updates);
 }
 
 async function incrementMetric(
@@ -138,11 +137,11 @@ async function incrementMetric(
         'ADD #metric :one SET entityType = :entityType, GSI1PK = :gsi1pk, GSI1SK = :gsi1sk, updatedAt = :updatedAt',
       ExpressionAttributeNames: { '#metric': metric },
       ExpressionAttributeValues: {
-        ':one': 1,
+        ':one':        1,
         ':entityType': 'METRIC',
-        ':gsi1pk': 'METRIC',
-        ':gsi1sk': `${pk}#${sk}`,
-        ':updatedAt': timestamp,
+        ':gsi1pk':     'METRIC',
+        ':gsi1sk':     `${pk}#${sk}`,
+        ':updatedAt':  timestamp,
       },
     })
   );
@@ -163,9 +162,9 @@ async function trackUniqueUser(
       UpdateExpression:
         'ADD user_ids :userId SET entityType = :entityType, updatedAt = :now',
       ExpressionAttributeValues: {
-        ':userId': new Set([userId]),
+        ':userId':     new Set([userId]),
         ':entityType': 'UNIQUE_USERS',
-        ':now': new Date().toISOString(),
+        ':now':        new Date().toISOString(),
       },
     })
   );
@@ -174,8 +173,8 @@ async function trackUniqueUser(
 function getHourBucket(timestamp: string): string {
   const d = new Date(timestamp);
   const yyyy = d.getUTCFullYear();
-  const MM = String(d.getUTCMonth() + 1).padStart(2, '0');
-  const dd = String(d.getUTCDate()).padStart(2, '0');
-  const HH = String(d.getUTCHours()).padStart(2, '0');
+  const MM   = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd   = String(d.getUTCDate()).padStart(2, '0');
+  const HH   = String(d.getUTCHours()).padStart(2, '0');
   return `${yyyy}-${MM}-${dd}T${HH}`;
 }

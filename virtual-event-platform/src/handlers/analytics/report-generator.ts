@@ -1,5 +1,5 @@
 // src/handlers/analytics/report-generator.ts
-import { APIGatewayProxyEventV2 } from 'aws-lambda';
+import { APIGatewayProxyEvent } from 'aws-lambda';
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
 import {
   DynamoDBDocumentClient, GetCommand, UpdateCommand,
@@ -20,7 +20,7 @@ import {
   REPORT_TYPES, ReportType, ReportStatus,
   success, error,
 } from '../../shared/utils/types';
-const { getCorsHeaders } = require("../../shared/utils/cors");
+const { getCorsHeaders } = require("../../shared/utils/types");
 // Clients
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
@@ -53,18 +53,13 @@ const GenerateReportSchema = z.object({
   }).optional(),
 });
 
-function getUserId(event: APIGatewayProxyEventV2): string | undefined {
-  // API Gateway v2 JWT authorizer stores claims here
-  const claims = (
-    event.requestContext as unknown as {
-      authorizer?: { jwt?: { claims?: Record<string, string> } };
-    }
-  ).authorizer?.jwt?.claims;
+function getUserId(event: APIGatewayProxyEvent): string | undefined {
+  const claims = event.requestContext.authorizer?.claims as Record<string, string> | undefined;
   return claims?.['sub'] ?? claims?.['cognito:username'];
 }
 
 // Handler
-exports.handler = async (event) => {
+exports.handler = async (event: APIGatewayProxyEvent) => {
   const origin = event.headers?.origin || event.headers?.Origin;
   const corsHeaders = getCorsHeaders(origin);
 
@@ -90,19 +85,25 @@ exports.handler = async (event) => {
 
     switch (true) {
       case method === "POST" && path === "/api/v1/analytics/reports":
-        return await generateReport(event, userId);
+      return await generateReport(userId, event.body ?? undefined);
 
       case method === "GET" &&
         (path === "/api/v1/analytics/reports/{reportId}" ||
-          (path?.includes("/api/v1/analytics/reports/") && 
-           !path?.includes("/download"))):
-        return await getReport(event, userId);
+          (path?.includes("/api/v1/analytics/reports/") &&
+            !path?.includes("/download"))): {
+        const reportId = event.pathParameters?.['reportId'] ?? '';
+        return await getReport(reportId, userId);
+      }
 
-      case method === "GET" && path === "/api/v1/analytics/reports/{reportId}/download":
-        return await downloadReport(event, userId);
+      case method === "GET" && path === "/api/v1/analytics/reports/{reportId}/download": {
+        const reportId = event.pathParameters?.['reportId'] ?? '';
+        return await downloadReport(reportId, userId);
+      }
 
-      case method === "GET" && path === "/api/v1/analytics/events/{eventId}/reports":
-        return await listReports(event, userId);
+      case method === "GET" && path === "/api/v1/analytics/events/{eventId}/reports": {
+        const eventId = event.pathParameters?.['eventId'] ?? '';
+        return await listReports(eventId, userId);
+      }
 
       default:
         console.log("No matching route found for:", method, path);
@@ -111,11 +112,12 @@ exports.handler = async (event) => {
           debug: { path, method },
         });
     }
-  } catch (error) {
-    console.error("Analytics error:", error);
+   } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    process.stderr.write(`Analytics error: ${message}\n`);
     return buildResponse(500, corsHeaders, {
       error: "Internal server error",
-      message: error.message,
+      message,
     });
   }
 };
@@ -490,7 +492,11 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function buildResponse(statusCode, headers, body) {
+function buildResponse(
+  statusCode: number,
+  headers: Record<string, string>,
+  body: unknown
+) {
   return {
     statusCode,
     headers: {

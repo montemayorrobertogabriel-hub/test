@@ -65,7 +65,7 @@ describe('AI Matching Engine', () => {
       queryStringParameters: {}
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await handler(event);
 
     expect(result.statusCode).toBe(400);
   });
@@ -92,7 +92,7 @@ describe('AI Matching Engine', () => {
       queryStringParameters: { eventId: 'event123' }
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await handler(event);
 
     expect(result.statusCode).toBe(200);
   });
@@ -110,7 +110,7 @@ describe('AI Matching Engine', () => {
       queryStringParameters: { eventId: 'event123' }
     };
 
-    const result: any = await handler(event, {} as any, {} as any);
+    const result: any = await handler(event);
 
     expect(result.statusCode).toBe(200);
   });

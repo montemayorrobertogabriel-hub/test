@@ -288,30 +288,14 @@ function getEnvironmentSpecificOrigins(environment: string): string[] {
     case "dev":
       return [
         "http://localhost:3000",
-        "https://dev.d7lfjl08q2msh.amplifyapp.com",
-        "https://dev.dhl46beo5g96k.amplifyapp.com",
-        "https://dev.d2735wom8i0r3a.amplifyapp.com"
       ];
     case "test":
       return [
         "http://localhost:3000",
-        "https://test.d7lfjl08q2msh.amplifyapp.com",
-        "https://test.d2735wom8i0r3a.amplifyapp.com"
       ];
-    case "main":
-      return [
-        "https://test.d1udhu6rlsjknv.amplifyapp.com",
-        "https://sosyalgenius.com",
-      ];
-    case "prod":
-      return ["https://sosyalgenius.com"];
     default:
       return [
         "http://localhost:3000",
-        "https://test.d2735wom8i0r3a.amplifyapp.com",
-        "https://test.d7lfjl08q2msh.amplifyapp.com",
-        "https://dev.d2735wom8i0r3a.amplifyapp.com",
-        "https://sosyalgenius.com",
       ];
   }
 }

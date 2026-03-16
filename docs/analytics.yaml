@@ -362,45 +362,11 @@ paths:
 
   # Dashboard API
 
-  /dashboards:
-    post:
-      tags: [Dashboard API]
-      summary: Create a dashboard
-      description: Creates a new saved analytics configuration for an event. Optionally includes an initial set of panels.
-      operationId: createDashboard
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CreateDashboardRequest'
-            example:
-              eventId: event-01JPHXYZ
-              name: "Executive Overview"
-              description: "Key attendance and engagement metrics"
-              isDefault: true
-              panels:
-                - label: "Attendance Summary"
-                  reportType: ATTENDANCE
-                  periodStart: "2026-03-12T00:00:00Z"
-                  periodEnd: "2026-03-12T23:59:59Z"
-      responses:
-        "201":
-          description: Dashboard created successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CreateDashboardResponse'
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-
   /dashboards/{dashboardId}:
     get:
       tags: [Dashboard API]
       summary: Get a dashboard
-      description: Returns a dashboard configuration including all panels. Only accessible by the owner.
+      description: Returns a dashboard configuration and its panels for display. Only accessible by the owner.
       operationId: getDashboard
       parameters:
         - $ref: '#/components/parameters/dashboardId'
@@ -418,61 +384,11 @@ paths:
         "404":
           $ref: '#/components/responses/NotFound'
 
-    put:
-      tags: [Dashboard API]
-      summary: Update a dashboard
-      description: Updates dashboard name, description, or isDefault flag. Only accessible by the owner.
-      operationId: updateDashboard
-      parameters:
-        - $ref: '#/components/parameters/dashboardId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UpdateDashboardRequest'
-      responses:
-        "200":
-          description: Dashboard updated successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/UpdateDashboardResponse'
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "404":
-          $ref: '#/components/responses/NotFound'
-
-    delete:
-      tags: [Dashboard API]
-      summary: Delete a dashboard
-      description: Permanently deletes a dashboard and all its panels. Only accessible by the owner.
-      operationId: deleteDashboard
-      parameters:
-        - $ref: '#/components/parameters/dashboardId'
-      responses:
-        "200":
-          description: Dashboard deleted successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeleteDashboardResponse'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "404":
-          $ref: '#/components/responses/NotFound'
-
   /events/{eventId}/dashboards:
     get:
       tags: [Dashboard API]
       summary: List dashboards for an event
-      description: Returns a summary list of all dashboards owned by the authenticated user for a specific event.
+      description: Returns all dashboard configurations owned by the authenticated user for a specific event.
       operationId: listDashboards
       parameters:
         - $ref: '#/components/parameters/eventId'
@@ -485,96 +401,6 @@ paths:
                 $ref: '#/components/schemas/ListDashboardsResponse'
         "401":
           $ref: '#/components/responses/Unauthorized'
-
-  /dashboards/{dashboardId}/panels:
-    post:
-      tags: [Dashboard API]
-      summary: Add a panel
-      description: Adds a saved analytics query panel to a dashboard. Maximum 20 panels per dashboard.
-      operationId: addPanel
-      parameters:
-        - $ref: '#/components/parameters/dashboardId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PanelConfig'
-            example:
-              label: "Booth Leads"
-              reportType: LEADS
-              periodStart: "2026-03-12T00:00:00Z"
-              periodEnd: "2026-03-12T23:59:59Z"
-              filters:
-                boothIds: ["booth-1", "booth-2"]
-      responses:
-        "201":
-          description: Panel added successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AddPanelResponse'
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "404":
-          $ref: '#/components/responses/NotFound'
-
-  /dashboards/{dashboardId}/panels/{panelId}:
-    put:
-      tags: [Dashboard API]
-      summary: Update a panel
-      description: Updates a panel's label, report type, period, or filters. All fields are optional.
-      operationId: updatePanel
-      parameters:
-        - $ref: '#/components/parameters/dashboardId'
-        - $ref: '#/components/parameters/panelId'
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UpdatePanelRequest'
-      responses:
-        "200":
-          description: Panel updated successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/UpdatePanelResponse'
-        "400":
-          $ref: '#/components/responses/BadRequest'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "404":
-          $ref: '#/components/responses/NotFound'
-
-    delete:
-      tags: [Dashboard API]
-      summary: Remove a panel
-      description: Removes a panel from a dashboard.
-      operationId: removePanel
-      parameters:
-        - $ref: '#/components/parameters/dashboardId'
-        - $ref: '#/components/parameters/panelId'
-      responses:
-        "200":
-          description: Panel removed successfully
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/DeletePanelResponse'
-        "401":
-          $ref: '#/components/responses/Unauthorized'
-        "403":
-          $ref: '#/components/responses/Forbidden'
-        "404":
-          $ref: '#/components/responses/NotFound'
 
     # Benchmarks
 
@@ -744,14 +570,7 @@ components:
         type: string
       example: 01JPHXYZ111DSH
 
-    panelId:
-      name: panelId
-      in: path
-      required: true
-      description: ULID of the dashboard panel
-      schema:
-        type: string
-      example: 01JPHXYZ222PNL
+
 
   schemas:
 
@@ -1355,93 +1174,23 @@ components:
 
     # Dashboard API
 
-    PanelConfig:
+    PanelRecord:
       type: object
-      required: [label, reportType, periodStart, periodEnd]
       properties:
+        panelId:
+          type: string
         label:
           type: string
-          maxLength: 80
-          description: Display name for this panel
         reportType:
           $ref: '#/components/schemas/ReportType'
         periodStart:
           type: string
           format: date-time
-          description: Inclusive start of the query window (UTC ISO-8601)
         periodEnd:
           type: string
           format: date-time
-          description: Exclusive end of the query window (UTC ISO-8601)
         filters:
           $ref: '#/components/schemas/ExportFilters'
-
-    PanelRecord:
-      allOf:
-        - $ref: '#/components/schemas/PanelConfig'
-        - type: object
-          properties:
-            panelId:
-              type: string
-            createdAt:
-              type: string
-              format: date-time
-            updatedAt:
-              type: string
-              format: date-time
-
-    CreateDashboardRequest:
-      type: object
-      required: [eventId, name]
-      properties:
-        eventId:
-          type: string
-        name:
-          type: string
-          maxLength: 80
-        description:
-          type: string
-          maxLength: 300
-        isDefault:
-          type: boolean
-          default: false
-          description: When true, clears isDefault on all other dashboards for this event and user
-        panels:
-          type: array
-          maxItems: 20
-          items:
-            $ref: '#/components/schemas/PanelConfig'
-
-    CreateDashboardResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        data:
-          type: object
-          properties:
-            dashboardId:
-              type: string
-            panelCount:
-              type: integer
-            createdAt:
-              type: string
-              format: date-time
-
-    DashboardSummary:
-      type: object
-      properties:
-        dashboardId:
-          type: string
-        name:
-          type: string
-        description:
-          type: string
-          nullable: true
-        isDefault:
-          type: boolean
-        panelCount:
-          type: integer
         createdAt:
           type: string
           format: date-time
@@ -1483,45 +1232,30 @@ components:
               type: string
               format: date-time
 
-    UpdateDashboardRequest:
+    DashboardSummary:
       type: object
-      description: All fields are optional. Only provided fields are updated.
       properties:
+        dashboardId:
+          type: string
         name:
           type: string
-          maxLength: 80
         description:
           type: string
-          maxLength: 300
+          nullable: true
         isDefault:
           type: boolean
-
-    UpdateDashboardResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        data:
-          type: object
-          properties:
-            dashboardId:
-              type: string
-            updatedAt:
-              type: string
-              format: date-time
-
-    DeleteDashboardResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        data:
-          type: object
-          properties:
-            dashboardId:
-              type: string
-            deleted:
-              type: boolean
+        panels:
+          type: array
+          items:
+            $ref: '#/components/schemas/PanelRecord'
+        panelCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
 
     ListDashboardsResponse:
       type: object
@@ -1537,71 +1271,6 @@ components:
                 $ref: '#/components/schemas/DashboardSummary'
             total:
               type: integer
-
-    AddPanelResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        data:
-          type: object
-          properties:
-            panelId:
-              type: string
-            dashboardId:
-              type: string
-            createdAt:
-              type: string
-              format: date-time
-
-    UpdatePanelRequest:
-      type: object
-      description: All fields are optional. Only provided fields are updated.
-      properties:
-        label:
-          type: string
-          maxLength: 80
-        reportType:
-          $ref: '#/components/schemas/ReportType'
-        periodStart:
-          type: string
-          format: date-time
-        periodEnd:
-          type: string
-          format: date-time
-        filters:
-          $ref: '#/components/schemas/ExportFilters'
-
-    UpdatePanelResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        data:
-          type: object
-          properties:
-            panelId:
-              type: string
-            dashboardId:
-              type: string
-            updatedAt:
-              type: string
-              format: date-time
-
-    DeletePanelResponse:
-      type: object
-      properties:
-        success:
-          type: boolean
-        data:
-          type: object
-          properties:
-            panelId:
-              type: string
-            dashboardId:
-              type: string
-            deleted:
-              type: boolean
 
         # Shared
 

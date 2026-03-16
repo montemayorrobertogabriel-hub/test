@@ -21,25 +21,25 @@ import { z } from 'zod';
 import { ReportStatus, success, error } from '../../shared/utils/types';
 const { getCorsHeaders } = require('../../shared/utils/types');
 
-// ---------------------------------------------------------------------------
+
 // Clients
-// ---------------------------------------------------------------------------
+
 const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}), {
   marshallOptions: { removeUndefinedValues: true },
 });
 const athenaClient = new AthenaClient({});
 
-// ---------------------------------------------------------------------------
+
 // Env vars
-// ---------------------------------------------------------------------------
+
 const MAIN_TABLE_NAME = process.env.MAIN_TABLE_NAME!;
 const ATHENA_WORKGROUP = process.env.ATHENA_WORKGROUP!;
 const ENVIRONMENT = process.env.ENVIRONMENT!;
 const GLUE_DB = `vem_${ENVIRONMENT}_analytics`;
 
-// ---------------------------------------------------------------------------
+
 // Domain types
-// ---------------------------------------------------------------------------
+
 
 /** All KPIs the benchmark calculator can produce. */
 const BENCHMARK_METRICS = [
@@ -92,10 +92,8 @@ interface MetricResult {
   historicalDelta: number | null;
 }
 
-// ---------------------------------------------------------------------------
-// Validation schemas
-// ---------------------------------------------------------------------------
 
+// Validation schemas
 const CalculateBenchmarksSchema = z.object({
   eventId: z.string().min(1),
   periodStart: z.string().datetime(),
@@ -108,10 +106,8 @@ const CalculateBenchmarksSchema = z.object({
   includeHistoricalComparison: z.boolean().default(true),
 });
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
 
+// Helpers
 function getUserId(event: APIGatewayProxyEvent): string | undefined {
   const claims = event.requestContext.authorizer?.claims as
     | Record<string, string>
@@ -135,10 +131,8 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-// ---------------------------------------------------------------------------
-// Handler
-// ---------------------------------------------------------------------------
 
+// Handler
 exports.handler = async (event: APIGatewayProxyEvent) => {
   const origin = event.headers?.origin || event.headers?.Origin;
   const corsHeaders = getCorsHeaders(origin);
@@ -199,10 +193,8 @@ exports.handler = async (event: APIGatewayProxyEvent) => {
   }
 };
 
-// ---------------------------------------------------------------------------
-// Route handlers
-// ---------------------------------------------------------------------------
 
+// Route handlers
 async function calculateBenchmarks(userId: string, body?: string) {
   let input: z.infer<typeof CalculateBenchmarksSchema>;
   try {
@@ -313,10 +305,8 @@ async function getIndustryStandards() {
   return success({ bands, total: bands.length });
 }
 
-// ---------------------------------------------------------------------------
-// Core calculation processing
-// ---------------------------------------------------------------------------
 
+// Core calculation processing
 async function processBenchmarkCalculation(
   calculationId: string,
   input: z.infer<typeof CalculateBenchmarksSchema>,
@@ -387,10 +377,8 @@ async function processBenchmarkCalculation(
   });
 }
 
-// ---------------------------------------------------------------------------
-// Athena query — returns a single row of pre-computed KPIs
-// ---------------------------------------------------------------------------
 
+// Athena query — returns a single row of pre-computed KPIs
 async function runMetricsQuery(
   eventId: string,
   periodStart: string,
@@ -552,9 +540,9 @@ function deriveMetrics(raw: Record<string, unknown>): Map<BenchmarkMetric, numbe
   return map;
 }
 
-// ---------------------------------------------------------------------------
+
 // Historical comparison
-// ---------------------------------------------------------------------------
+
 
 /**
  * Compute per-metric averages across the organiser's previous completed
@@ -613,9 +601,9 @@ function computeHistoricalDelta(
   return Math.round((value - avg) * 100) / 100;
 }
 
-// ---------------------------------------------------------------------------
+
 // Percentile banding
-// ---------------------------------------------------------------------------
+
 
 function computePercentileBand(
   value: number | null,
@@ -629,9 +617,9 @@ function computePercentileBand(
   return 'BELOW_P25';
 }
 
-// ---------------------------------------------------------------------------
+
 // Composite score & summary
-// ---------------------------------------------------------------------------
+
 
 /**
  * Weighted composite score (0–100) across all metrics that have a percentile band.
@@ -707,10 +695,8 @@ function buildSummary(results: MetricResult[]): BenchmarkSummary {
   };
 }
 
-// ---------------------------------------------------------------------------
-// DynamoDB helpers
-// ---------------------------------------------------------------------------
 
+// DynamoDB helpers
 async function updateCalculationStatus(
   calculationId: string,
   status: ReportStatus,
@@ -744,10 +730,8 @@ async function updateCalculationStatus(
   );
 }
 
-// ---------------------------------------------------------------------------
-// Athena polling / result helpers
-// ---------------------------------------------------------------------------
 
+// Athena polling / result helpers
 async function getAthenaResults(
   executionId: string
 ): Promise<Record<string, unknown>[]> {

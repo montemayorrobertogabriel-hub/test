@@ -308,9 +308,9 @@ function buildPdf(input: PdfBuildInput): Buffer {
   const helvetica       = writer.addFont('Helvetica');
 
   // Colour palette
-  const PRIMARY   = [0.11, 0.27, 0.53] as RGB;  // #1C4587 deep blue
-  const ACCENT    = [0.20, 0.66, 0.90] as RGB;  // #33A8E5 sky blue
-  const LIGHT_BG  = [0.95, 0.97, 1.00] as RGB;  // near-white blue tint
+  const PRIMARY   = [0.11, 0.27, 0.53] as RGB;  
+  const ACCENT    = [0.20, 0.66, 0.90] as RGB; 
+  const LIGHT_BG  = [0.95, 0.97, 1.00] as RGB;
   const DARK_TEXT = [0.13, 0.13, 0.13] as RGB;
   const MID_TEXT  = [0.40, 0.40, 0.40] as RGB;
   const WHITE     = [1.00, 1.00, 1.00] as RGB;
@@ -656,8 +656,6 @@ function pdfEscapeString(str: string): string {
 
 
 // Athena query builder — mirrors report-generator.ts for consistency
-
-
 function buildAthenaQuery(
   reportType:  ReportType,
   eventId:     string,

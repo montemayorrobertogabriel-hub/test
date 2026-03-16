@@ -288,7 +288,6 @@ export class AnalyticsStack extends cdk.Stack {
     });
 
     // REAL-TIME AGGREGATION LAMBDA
-    // Reads from Kinesis and writes aggregated counters to DynamoDB.
     const realTimeAggregationDLQ = new sqs.Queue(
       this,
       "RealTimeAggregationDLQ",
@@ -326,7 +325,6 @@ export class AnalyticsStack extends cdk.Stack {
       },
     );
 
-    // Least-privilege: aggregation only writes counters — no read access needed.
     props.mainTable.grantWriteData(realTimeAggregationLambda);
 
     realTimeAggregationLambda.addEventSource(
@@ -341,7 +339,6 @@ export class AnalyticsStack extends cdk.Stack {
     );
 
     // SCHEDULED AGGREGATION LAMBDA
-    // Reads from S3/Athena and writes hourly aggregates back to DynamoDB.
     const scheduledAggregationDLQ = new sqs.Queue(
       this,
       "ScheduledAggregationDLQ",
@@ -423,13 +420,6 @@ export class AnalyticsStack extends cdk.Stack {
     });
 
     // REPORT GENERATOR LAMBDA
-    // Reads from DynamoDB and S3/Athena to generate reports; does not write
-    // back to DynamoDB so only read access is granted.
-    const reportGeneratorDLQ = new sqs.Queue(this, "ReportGeneratorDLQ", {
-      queueName: `vem-report-generator-dlq-${props.environment}`,
-      encryptionMasterKey: props.encryptionKey,
-    });
-
     const reportGeneratorLambda = new lambdaNodejs.NodejsFunction(
       this,
       "ReportGeneratorLambda",
@@ -446,7 +436,6 @@ export class AnalyticsStack extends cdk.Stack {
         memorySize: 2048,
         tracing: lambda.Tracing.ACTIVE,
         logRetention: logs.RetentionDays.ONE_MONTH,
-        deadLetterQueue: reportGeneratorDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -460,8 +449,6 @@ export class AnalyticsStack extends cdk.Stack {
       },
     );
 
-    // Least-privilege: report generation reads data and writes report files to
-    // S3 but does not mutate DynamoDB records.
     props.mainTable.grantReadData(reportGeneratorLambda);
     this.dataLakeBucket.grantReadWrite(reportGeneratorLambda);
     athenaResultsBucket.grantReadWrite(reportGeneratorLambda);
@@ -480,11 +467,6 @@ export class AnalyticsStack extends cdk.Stack {
       }),
     );
 
-    const excelExporterDLQ = new sqs.Queue(this, "ExcelExporterDLQ", {
-      queueName: `vem-excel-exporter-dlq-${props.environment}`,
-      encryptionMasterKey: props.encryptionKey,
-    });
-
     // EXCEL EXPORTER LAMBDA
     const excelExporterLambda = new lambdaNodejs.NodejsFunction(
       this,
@@ -502,7 +484,6 @@ export class AnalyticsStack extends cdk.Stack {
         memorySize: 1024,
         tracing: lambda.Tracing.ACTIVE,
         logRetention: logs.RetentionDays.ONE_MONTH,
-        deadLetterQueue: excelExporterDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -520,7 +501,6 @@ export class AnalyticsStack extends cdk.Stack {
     this.dataLakeBucket.grantReadWrite(excelExporterLambda);
     athenaResultsBucket.grantReadWrite(excelExporterLambda);
 
-    // EXCEL EXPORTED ATHENA PERMISSIONS - allows the lambda to execute queries and retrieve results
     excelExporterLambda.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -536,7 +516,6 @@ export class AnalyticsStack extends cdk.Stack {
       }),
     );
 
-    // EXCEL EXPORTER GLUE - read-only schema access so Athena can resolve table metadata
     excelExporterLambda.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -547,15 +526,6 @@ export class AnalyticsStack extends cdk.Stack {
           `arn:aws:glue:${this.region}:${this.account}:table/${glueDatabase.ref}/*`,
         ],
       }),
-    );
-
-    const benchmarkCalculatorDLQ = new sqs.Queue(
-      this,
-      "BenchmarkCalculatorDLQ",
-      {
-        queueName: `vem-benchmark-calculator-dlq-${props.environment}`,
-        encryptionMasterKey: props.encryptionKey,
-      },
     );
 
     // BENCHMARK CALCULATOR LAMBDA
@@ -575,7 +545,6 @@ export class AnalyticsStack extends cdk.Stack {
         memorySize: 512,
         tracing: lambda.Tracing.ACTIVE,
         logRetention: logs.RetentionDays.ONE_MONTH,
-        deadLetterQueue: benchmarkCalculatorDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -593,7 +562,6 @@ export class AnalyticsStack extends cdk.Stack {
     this.dataLakeBucket.grantRead(benchmarkCalculatorLambda);
     athenaResultsBucket.grantReadWrite(benchmarkCalculatorLambda);
 
-    // Athena permissions for benchmark calculator
     benchmarkCalculatorLambda.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -609,7 +577,6 @@ export class AnalyticsStack extends cdk.Stack {
       }),
     );
 
-    // Glue — read-only schema access
     benchmarkCalculatorLambda.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -621,11 +588,6 @@ export class AnalyticsStack extends cdk.Stack {
         ],
       }),
     );
-
-    const pdfExporterDLQ = new sqs.Queue(this, "PdfExporterDLQ", {
-      queueName: `vem-pdf-exporter-dlq-${props.environment}`,
-      encryptionMasterKey: props.encryptionKey,
-    });
 
     // PDF EXPORTER LAMBDA
     const pdfExporterLambda = new lambdaNodejs.NodejsFunction(
@@ -644,7 +606,6 @@ export class AnalyticsStack extends cdk.Stack {
         memorySize: 1024,
         tracing: lambda.Tracing.ACTIVE,
         logRetention: logs.RetentionDays.ONE_MONTH,
-        deadLetterQueue: pdfExporterDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -662,7 +623,6 @@ export class AnalyticsStack extends cdk.Stack {
     this.dataLakeBucket.grantReadWrite(pdfExporterLambda);
     athenaResultsBucket.grantReadWrite(pdfExporterLambda);
 
-    // Athena
     pdfExporterLambda.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -678,7 +638,6 @@ export class AnalyticsStack extends cdk.Stack {
       }),
     );
 
-    // Glue — read-only schema access so Athena can resolve table metadata
     pdfExporterLambda.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
@@ -691,11 +650,7 @@ export class AnalyticsStack extends cdk.Stack {
       }),
     );
 
-    const dashboardApiDLQ = new sqs.Queue(this, "DashboardApiDLQ", {
-      queueName: `vem-dashboard-api-dlq-${props.environment}`,
-      encryptionMasterKey: props.encryptionKey,
-    });
-
+    // DASHBOARD API LAMBDA
     const dashboardApiLambda = new lambdaNodejs.NodejsFunction(
       this,
       "DashboardApiLambda",
@@ -712,7 +667,6 @@ export class AnalyticsStack extends cdk.Stack {
         memorySize: 256,
         tracing: lambda.Tracing.ACTIVE,
         logRetention: logs.RetentionDays.ONE_MONTH,
-        deadLetterQueue: dashboardApiDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -724,7 +678,7 @@ export class AnalyticsStack extends cdk.Stack {
       },
     );
 
-    props.mainTable.grantReadWriteData(dashboardApiLambda);
+    props.mainTable.grantReadData(dashboardApiLambda);
 
     // SSM PARAMETERS
     new ssm.StringParameter(this, "AnalyticsStreamNameParam", {

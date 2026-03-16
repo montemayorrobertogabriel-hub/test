@@ -5,7 +5,7 @@
     "scripts": {
         "build": "tsc",
         "watch": "tsc -w",
-        "test": "node --experimental-vm-modules node_modules/.bin/jest",
+        "test": "jest",
         "cdk": "cdk",
         "synth": "cdk synth",
         "deploy:dev": "cdk deploy --all -c environment=development --require-approval never",

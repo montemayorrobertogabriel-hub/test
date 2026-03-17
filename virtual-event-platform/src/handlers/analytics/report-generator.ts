@@ -51,7 +51,16 @@ const reportTypeEnum = Object.fromEntries(REPORT_TYPES.map((v) => [v, v])) as {
 
 // Validation Schema
 const GenerateReportSchema = z.object({
-  reportType: z.enum(reportTypeEnum),
+  reportType: z.enum([
+  'ATTENDANCE',
+  'REVENUE',
+  'ENGAGEMENT',
+  'LEADS',
+  'EXHIBITOR_ROI',
+  'SESSION_FEEDBACK',
+  'NETWORKING',
+  'CUSTOM',
+]),
   eventId: z.string().min(1),
   periodStart: z.string().datetime(),
   periodEnd: z.string().datetime(),

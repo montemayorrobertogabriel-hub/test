@@ -23,9 +23,10 @@
         "@aws-sdk/client-dynamodb": "^3.1006.0",
         "@aws-sdk/client-eventbridge": "^3.1006.0",
         "@aws-sdk/lib-dynamodb": "^3.1006.0",
-        "aws-cdk-lib": "^2.170.0",
+        "aws-cdk-lib": "^2.243.0",
         "aws-lambda": "^1.0.7",
-        "constructs": "^10.4.2",
+        "constructs": "^10.5.1",
+        "dotenv": "^17.3.1",
         "source-map-support": "^0.5.21",
         "ulid": "^3.0.2",
         "zod": "^3.25.76"
@@ -33,6 +34,7 @@
     "devDependencies": {
         "@eslint/js": "^9.39.4",
         "@jest/globals": "^29.7.0",
+        "@types/aws-lambda": "^8.10.161",
         "@types/jest": "^29.5.14",
         "@types/node": "^22.10.0",
         "@typescript-eslint/eslint-plugin": "^8.57.0",

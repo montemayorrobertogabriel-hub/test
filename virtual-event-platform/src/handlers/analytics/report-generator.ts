@@ -172,54 +172,46 @@ async function processReport(
 ): Promise<void> {
   await updateReportStatus(reportId, 'PROCESSING', undefined, undefined);
 
-  const query = buildAthenaQuery(
-    input.reportType as ReportType,
-    input.eventId,
-    input.periodStart,
-    input.periodEnd,
-    input.parameters,
-    input.filters
-  );
+  try {
+    // Generate report from aggregated metrics
+    const report = await generateReportFromAggregatedMetrics(
+      input.reportType as ReportType,
+      input.eventId,
+      input.periodStart,
+      input.periodEnd,
+      input.parameters,
+      input.filters
+    );
 
-  const execResponse = await athenaClient.send(new StartQueryExecutionCommand({
-    QueryString:           query,
-    WorkGroup:             ATHENA_WORKGROUP,
-    QueryExecutionContext: { Database: GLUE_DB },
-  }));
-  const executionId = execResponse.QueryExecutionId!;
+    const s3Key   = `reports/${input.eventId}/${input.reportType}/${reportId}.json`;
+    const payload = JSON.stringify({
+      reportId,
+      reportType:  input.reportType,
+      eventId:     input.eventId,
+      periodStart: input.periodStart,
+      periodEnd:   input.periodEnd,
+      generatedAt: new Date().toISOString(),
+      ...report,
+    }, null, 2);
 
-  const state = await pollQueryExecution(executionId, 540_000);
-  if (state !== QueryExecutionState.SUCCEEDED) {
-    throw new Error(`Athena query ended with state: ${state}`);
+    await s3Client.send(new PutObjectCommand({
+      Bucket:      DATA_LAKE_BUCKET,
+      Key:         s3Key,
+      Body:        payload,
+      ContentType: 'application/json',
+      Metadata:    { reportId, reportType: input.reportType, eventId: input.eventId },
+    }));
+
+    await updateReportStatus(
+      reportId,
+      'COMPLETED',
+      `s3://${DATA_LAKE_BUCKET}/${s3Key}`,
+      { reportType: input.reportType, ...report.summary }
+    );
+  } catch (err) {
+    process.stderr.write(`Report generation error: ${String(err)}\n`);
+    throw err;
   }
-
-  const rows    = await getAthenaResults(executionId);
-  const s3Key   = `reports/${input.eventId}/${input.reportType}/${reportId}.json`;
-  const payload = JSON.stringify({
-    reportId,
-    reportType:  input.reportType,
-    eventId:     input.eventId,
-    periodStart: input.periodStart,
-    periodEnd:   input.periodEnd,
-    generatedAt: new Date().toISOString(),
-    rowCount:    rows.length,
-    data:        rows,
-  }, null, 2);
-
-  await s3Client.send(new PutObjectCommand({
-    Bucket:      DATA_LAKE_BUCKET,
-    Key:         s3Key,
-    Body:        payload,
-    ContentType: 'application/json',
-    Metadata:    { reportId, reportType: input.reportType, eventId: input.eventId },
-  }));
-
-  await updateReportStatus(
-    reportId,
-    'COMPLETED',
-    `s3://${DATA_LAKE_BUCKET}/${s3Key}`,
-    { reportType: input.reportType, rowCount: rows.length, topLineMetrics: rows.slice(0, 5) }
-  );
 }
 
 // getReport
@@ -295,7 +287,343 @@ async function updateReportStatus(
   }));
 }
 
-// buildAthenaQuery
+// generateReportFromAggregatedMetrics
+async function generateReportFromAggregatedMetrics(
+  reportType: ReportType,
+  eventId: string,
+  periodStart: string,
+  periodEnd: string,
+  parameters?: Record<string, unknown>,
+  filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  switch (reportType) {
+    case 'ATTENDANCE':
+      return generateAttendanceReport(eventId, periodStart, periodEnd, filters);
+    case 'REVENUE':
+      return generateRevenueReport(eventId, periodStart, periodEnd, filters);
+    case 'ENGAGEMENT':
+      return generateEngagementReport(eventId, periodStart, periodEnd, filters);
+    case 'LEADS':
+      return generateLeadsReport(eventId, periodStart, periodEnd, filters);
+    case 'EXHIBITOR_ROI':
+      return generateExhibitorROIReport(eventId, periodStart, periodEnd, filters);
+    case 'SESSION_FEEDBACK':
+      return generateSessionFeedbackReport(eventId, periodStart, periodEnd, filters);
+    case 'NETWORKING':
+      return generateNetworkingReport(eventId, periodStart, periodEnd, filters);
+    case 'CUSTOM':
+      throw new Error('CUSTOM reports must be generated via Athena query');
+    default: {
+      const _exhaustive: never = reportType;
+      throw new Error(`Unknown report type: ${String(_exhaustive)}`);
+    }
+  }
+}
+
+// generateAttendanceReport
+async function generateAttendanceReport(
+  eventId: string,
+  _periodStart: string,
+  _periodEnd: string,
+  _filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  const result = await docClient.send(new GetCommand({
+    TableName: MAIN_TABLE_NAME,
+    Key: { PK: `EVENT#${eventId}`, SK: 'AGGREGATE#ALL_TIME' },
+  }));
+
+  const metrics = result.Item ?? {};
+  const checkIns = Number(metrics.check_ins ?? 0);
+  const boothVisits = Number(metrics.booth_visits ?? 0);
+  const sessionAttendances = Number(metrics.session_attendances ?? 0);
+  const totalAttendance = checkIns + boothVisits + sessionAttendances;
+
+  const data = [
+    { type: 'check_ins', count: checkIns, percentage: totalAttendance > 0 ? ((checkIns / totalAttendance) * 100).toFixed(2) : 0 },
+    { type: 'booth_visits', count: boothVisits, percentage: totalAttendance > 0 ? ((boothVisits / totalAttendance) * 100).toFixed(2) : 0 },
+    { type: 'session_attendances', count: sessionAttendances, percentage: totalAttendance > 0 ? ((sessionAttendances / totalAttendance) * 100).toFixed(2) : 0 },
+  ];
+
+  return {
+    data,
+    summary: {
+      totalAttendance,
+      checkIns,
+      boothVisits,
+      sessionAttendances,
+    },
+  };
+}
+
+// generateRevenueReport
+async function generateRevenueReport(
+  eventId: string,
+  _periodStart: string,
+  _periodEnd: string,
+  _filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  const result = await docClient.send(new GetCommand({
+    TableName: MAIN_TABLE_NAME,
+    Key: { PK: `EVENT#${eventId}`, SK: 'AGGREGATE#ALL_TIME' },
+  }));
+
+  const metrics = result.Item ?? {};
+  const ordersCreated = Number(metrics.orders_created ?? 0);
+  const totalLeads = Number(metrics.total_leads ?? 0);
+
+  const data = [
+    { metric: 'orders_created', value: ordersCreated },
+    { metric: 'leads_captured', value: totalLeads },
+  ];
+
+  return {
+    data,
+    summary: {
+      ordersCreated,
+      leadsGenerated: totalLeads,
+    },
+  };
+}
+
+// generateEngagementReport
+async function generateEngagementReport(
+  eventId: string,
+  _periodStart: string,
+  _periodEnd: string,
+  filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  const result = await docClient.send(new GetCommand({
+    TableName: MAIN_TABLE_NAME,
+    Key: { PK: `EVENT#${eventId}`, SK: 'AGGREGATE#ALL_TIME' },
+  }));
+
+  const metrics = result.Item ?? {};
+  const messagesSent = Number(metrics.messages_sent ?? 0);
+  const questionsSubmitted = Number(metrics.questions_submitted ?? 0);
+  const pollVotes = Number(metrics.poll_votes ?? 0);
+  const totalEngagement = messagesSent + questionsSubmitted + pollVotes;
+
+  const data = [
+    { engagement_type: 'messages', count: messagesSent, percentage: totalEngagement > 0 ? ((messagesSent / totalEngagement) * 100).toFixed(2) : 0 },
+    { engagement_type: 'questions', count: questionsSubmitted, percentage: totalEngagement > 0 ? ((questionsSubmitted / totalEngagement) * 100).toFixed(2) : 0 },
+    { engagement_type: 'poll_votes', count: pollVotes, percentage: totalEngagement > 0 ? ((pollVotes / totalEngagement) * 100).toFixed(2) : 0 },
+  ];
+
+  return {
+    data,
+    summary: {
+      totalEngagement,
+      messagesSent,
+      questionsSubmitted,
+      pollVotes,
+    },
+  };
+}
+
+// generateLeadsReport
+async function generateLeadsReport(
+  eventId: string,
+  _periodStart: string,
+  _periodEnd: string,
+  filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  let boothMetrics: Array<{ boothId: string; leads: number; visits: number; completedVisits: number }> = [];
+
+  if (filters?.boothIds && filters.boothIds.length > 0) {
+    for (const boothId of filters.boothIds) {
+      const result = await docClient.send(new GetCommand({
+        TableName: MAIN_TABLE_NAME,
+        Key: { PK: `BOOTH#${boothId}`, SK: 'AGGREGATE#ALL_TIME' },
+      }));
+      const metrics = result.Item ?? {};
+      boothMetrics.push({
+        boothId,
+        leads: Number(metrics.leads_captured ?? 0),
+        visits: Number(metrics.visits ?? 0),
+        completedVisits: Number(metrics.completed_visits ?? 0),
+      });
+    }
+  } else {
+    // Query all booth metrics using GSI1
+    const queryResult = await docClient.send(new QueryCommand({
+      TableName: MAIN_TABLE_NAME,
+      IndexName: 'GSI1',
+      KeyConditionExpression: 'GSI1PK = :pk AND begins_with(GSI1SK, :sk)',
+      ExpressionAttributeValues: {
+        ':pk': 'METRIC',
+        ':sk': 'BOOTH#',
+      },
+    }));
+
+    boothMetrics = (queryResult.Items ?? []).map((item) => ({
+      boothId: String(item.PK ?? '').replace('BOOTH#', ''),
+      leads: Number(item.leads_captured ?? 0),
+      visits: Number(item.visits ?? 0),
+      completedVisits: Number(item.completed_visits ?? 0),
+    }));
+  }
+
+  const totalLeads = boothMetrics.reduce((sum, b) => sum + b.leads, 0);
+  const totalVisits = boothMetrics.reduce((sum, b) => sum + b.visits, 0);
+
+  const data = boothMetrics.map((booth) => ({
+    ...booth,
+    conversionRate: booth.visits > 0 ? ((booth.leads / booth.visits) * 100).toFixed(2) : 0,
+  }));
+
+  return {
+    data,
+    summary: {
+      totalLeads,
+      totalVisits,
+      averageConversionRate: totalVisits > 0 ? ((totalLeads / totalVisits) * 100).toFixed(2) : 0,
+      boothCount: boothMetrics.length,
+    },
+  };
+}
+
+// generateExhibitorROIReport
+async function generateExhibitorROIReport(
+  eventId: string,
+  _periodStart: string,
+  _periodEnd: string,
+  filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  let boothMetrics: Array<{
+    boothId: string;
+    leads: number;
+    visits: number;
+    connections: number;
+    meetings: number;
+  }> = [];
+
+  if (filters?.boothIds && filters.boothIds.length > 0) {
+    for (const boothId of filters.boothIds) {
+      const result = await docClient.send(new GetCommand({
+        TableName: MAIN_TABLE_NAME,
+        Key: { PK: `BOOTH#${boothId}`, SK: 'AGGREGATE#ALL_TIME' },
+      }));
+      const metrics = result.Item ?? {};
+      boothMetrics.push({
+        boothId,
+        leads: Number(metrics.leads_captured ?? 0),
+        visits: Number(metrics.visits ?? 0),
+        connections: Number(metrics.connections_made ?? 0),
+        meetings: Number(metrics.meetings_scheduled ?? 0),
+      });
+    }
+  } else {
+    // Query all booth metrics using GSI1
+    const queryResult = await docClient.send(new QueryCommand({
+      TableName: MAIN_TABLE_NAME,
+      IndexName: 'GSI1',
+      KeyConditionExpression: 'GSI1PK = :pk AND begins_with(GSI1SK, :sk)',
+      ExpressionAttributeValues: {
+        ':pk': 'METRIC',
+        ':sk': 'BOOTH#',
+      },
+    }));
+
+    boothMetrics = (queryResult.Items ?? []).map((item) => ({
+      boothId: String(item.PK ?? '').replace('BOOTH#', ''),
+      leads: Number(item.leads_captured ?? 0),
+      visits: Number(item.visits ?? 0),
+      connections: Number(item.connections_made ?? 0),
+      meetings: Number(item.meetings_scheduled ?? 0),
+    }));
+  }
+
+  const data = boothMetrics.map((booth) => ({
+    boothId: booth.boothId,
+    totalLeads: booth.leads,
+    uniqueVisitors: booth.visits,
+    connectionsMade: booth.connections,
+    meetingsScheduled: booth.meetings,
+    leadConversionRate: booth.visits > 0 ? ((booth.leads / booth.visits) * 100).toFixed(2) : 0,
+    engagementScore: ((booth.connections + booth.meetings) * 10 + booth.leads).toFixed(2),
+  }));
+
+  const totalLeads = boothMetrics.reduce((sum, b) => sum + b.leads, 0);
+  const totalVisits = boothMetrics.reduce((sum, b) => sum + b.visits, 0);
+  const totalConnections = boothMetrics.reduce((sum, b) => sum + b.connections, 0);
+  const totalMeetings = boothMetrics.reduce((sum, b) => sum + b.meetings, 0);
+
+  return {
+    data,
+    summary: {
+      totalLeads,
+      totalVisits,
+      totalConnections,
+      totalMeetings,
+      overallConversionRate: totalVisits > 0 ? ((totalLeads / totalVisits) * 100).toFixed(2) : 0,
+      topPerformer: data.length > 0 ? data.reduce((a, b) => (Number(a.engagementScore) > Number(b.engagementScore) ? a : b)).boothId : 'N/A',
+    },
+  };
+}
+
+// generateSessionFeedbackReport
+async function generateSessionFeedbackReport(
+  eventId: string,
+  _periodStart: string,
+  _periodEnd: string,
+  _filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  const result = await docClient.send(new GetCommand({
+    TableName: MAIN_TABLE_NAME,
+    Key: { PK: `EVENT#${eventId}`, SK: 'AGGREGATE#ALL_TIME' },
+  }));
+
+  const metrics = result.Item ?? {};
+  const feedbackSubmitted = Number(metrics.feedback_submitted ?? 0);
+
+  const data = [
+    { metric: 'feedback_count', value: feedbackSubmitted },
+  ];
+
+  return {
+    data,
+    summary: {
+      totalFeedbackSubmitted: feedbackSubmitted,
+    },
+  };
+}
+
+// generateNetworkingReport
+async function generateNetworkingReport(
+  eventId: string,
+  _periodStart: string,
+  _periodEnd: string,
+  _filters?: { boothIds?: string[]; sessionIds?: string[]; userIds?: string[] }
+): Promise<{ data: unknown[]; summary: Record<string, unknown> }> {
+  const result = await docClient.send(new GetCommand({
+    TableName: MAIN_TABLE_NAME,
+    Key: { PK: `EVENT#${eventId}`, SK: 'AGGREGATE#ALL_TIME' },
+  }));
+
+  const metrics = result.Item ?? {};
+  const connections = Number(metrics.connections_made ?? 0);
+  const meetings = Number(metrics.meetings_scheduled ?? 0);
+  const messages = Number(metrics.messages_sent ?? 0);
+  const totalNetworking = connections + meetings + messages;
+
+  const data = [
+    { activity: 'connections_made', count: connections, percentage: totalNetworking > 0 ? ((connections / totalNetworking) * 100).toFixed(2) : 0 },
+    { activity: 'meetings_scheduled', count: meetings, percentage: totalNetworking > 0 ? ((meetings / totalNetworking) * 100).toFixed(2) : 0 },
+    { activity: 'messages_sent', count: messages, percentage: totalNetworking > 0 ? ((messages / totalNetworking) * 100).toFixed(2) : 0 },
+  ];
+
+  return {
+    data,
+    summary: {
+      totalNetworkingActivities: totalNetworking,
+      connectionsMade: connections,
+      meetingsScheduled: meetings,
+      messagesSent: messages,
+    },
+  };
+}
+
+
 function buildAthenaQuery(
   reportType:  ReportType,
   eventId:     string,

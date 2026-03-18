@@ -332,3 +332,415 @@ module.exports = {
   getAllowedOrigins,
   getCorsHeaders,
 };
+
+
+// Notification Domain — Shared Types
+ 
+// Enumerations
+ 
+export type NotificationChannel = 'EMAIL' | 'SMS' | 'PUSH' | 'IN_APP' | 'SLACK' | 'WEBHOOK';
+ 
+export type NotificationPriority = 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+ 
+export type NotificationStatus =
+  | 'PENDING'
+  | 'QUEUED'
+  | 'SENDING'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'FAILED'
+  | 'CANCELLED';
+ 
+export type AttemptStatus =
+  | 'PENDING'
+  | 'SENT'
+  | 'DELIVERED'
+  | 'BOUNCED'
+  | 'COMPLAINED'
+  | 'FAILED'
+  | 'SUPPRESSED';
+ 
+export type TemplateStatus = 'DRAFT' | 'ACTIVE' | 'ARCHIVED';
+ 
+export type ScheduleStatus = 'PENDING' | 'ACTIVE' | 'PAUSED' | 'COMPLETED' | 'CANCELLED';
+ 
+export type TriggerType =
+  | 'EVENT_BASED'
+  | 'SCHEDULE'
+  | 'TIME_BEFORE_EVENT'
+  | 'TIME_AFTER_ACTION';
+ 
+export type SuppressionReason = 'BOUNCE' | 'COMPLAINT' | 'UNSUBSCRIBE' | 'MANUAL';
+ 
+// Value Objects
+export interface Recipient {
+  userId: string;
+  email?: string;
+  phone?: string;
+  deviceTokens?: string[];
+  locale?: string;
+  timezone?: string;
+}
+ 
+export interface NotificationContent {
+  subject?: string;
+  body: string;
+  ctaText?: string;
+  ctaUrl?: string;
+  imageUrl?: string;
+}
+ 
+export interface RenderedNotification {
+  channel: NotificationChannel;
+  subject?: string;
+  body: string;
+  ctaText?: string;
+  ctaUrl?: string;
+  imageUrl?: string;
+  locale: string;
+}
+ 
+export interface ValidationResult {
+  valid: boolean;
+  errors: string[];
+}
+ 
+export interface QuietHours {
+  /** 24-hour "HH:mm" e.g. "22:00" */
+  start: string;
+  /** 24-hour "HH:mm" e.g. "07:00" */
+  end: string;
+}
+ 
+export interface TriggerConfig {
+  type: TriggerType;
+  /** ISO datetime or cron expression, depending on type */
+  value: string;
+  /** Offset in minutes for TIME_BEFORE_EVENT / TIME_AFTER_ACTION */
+  offsetMinutes?: number;
+}
+ 
+// Preference Entitie
+ 
+export interface ChannelPreference {
+  channel: NotificationChannel;
+  enabled: boolean;
+}
+ 
+export interface CategoryPreference {
+  category: string;
+  channels: NotificationChannel[];
+}
+ 
+// Aggregates
+ 
+/**
+ * Notification — core aggregate root.
+ * Mirrors the domain model diagram.
+ */
+export interface Notification {
+  notificationId: string;
+  userId: string;
+  templateId?: string;
+  channel: NotificationChannel;
+  recipient: Recipient;
+  content: NotificationContent;
+  priority: NotificationPriority;
+  scheduledFor?: string;           // ISO datetime
+  status: NotificationStatus;
+  attempts: DeliveryAttempt[];
+  sentAt?: string;
+  deliveredAt?: string;
+  readAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+ 
+/**
+ * NotificationTemplate — reusable template with variable substitution.
+ */
+export interface NotificationTemplate {
+  templateId: string;
+  name: string;
+  channel: NotificationChannel;
+  subject?: string;
+  body: string;
+  variables: Variable[];
+  version: number;
+  status: TemplateStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+ 
+/**
+ * NotificationPreferences — per-user preferences aggregate.
+ */
+export interface NotificationPreferences {
+  userId: string;
+  channels: ChannelPreference[];
+  categories: CategoryPreference[];
+  quietHours?: QuietHours;
+  timezone: string;
+  locale?: string;
+  firstName?: string;
+  lastName?: string;
+  displayName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+ 
+/**
+ * ScheduledNotification — manages future or recurring dispatch.
+ */
+export interface ScheduledNotification {
+  scheduleId: string;
+  triggerType: TriggerType;
+  triggerConfig: TriggerConfig;
+  templateId: string;
+  recipientQuery: RecipientQuery;
+  status: ScheduleStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+ 
+// Entities
+/**
+ * DeliveryAttempt — tracks each send attempt for a notification.
+ */
+export interface DeliveryAttempt {
+  attemptId: string;
+  notificationId: string;
+  status: AttemptStatus;
+  provider: string;
+  providerMessageId?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  attemptedAt: string;
+  updatedAt: string;
+}
+ 
+/**
+ * SuppressionEntry — email/phone addresses that must not be contacted.
+ */
+export interface SuppressionEntry {
+  address: string;           // email or E.164 phone
+  channel: NotificationChannel;
+  reason: SuppressionReason;
+  feedbackId?: string;
+  suppressedAt: string;
+}
+ 
+export interface Variable {
+  name: string;
+  required: boolean;
+  defaultValue?: string;
+  description?: string;
+}
+ 
+export interface RecipientQuery {
+  /** e.g. "all-attendees", "exhibitors", "speakers", or specific userId array */
+  type: 'USER_LIST' | 'SEGMENT' | 'BROADCAST';
+  userIds?: string[];
+  segmentId?: string;
+  filters?: Record<string, string>;
+}
+ 
+// Lambda I/O Contracts
+/** Input/output for content-personalizer Lambda */
+export interface PersonalizeContentInput {
+  userId: string;
+  templateId: string;
+  channel: NotificationChannel;
+  rawContent: NotificationContent;
+  variables?: Record<string, string>;
+  eventContext?: Record<string, unknown>;
+}
+ 
+export interface PersonalizeContentOutput {
+  userId: string;
+  channel: NotificationChannel;
+  personalizedContent: NotificationContent;
+  personalizationApplied: string[];
+  locale: string;
+}
+ 
+/** Input/output for quiet-hours-filter Lambda */
+export interface QuietHoursFilterInput {
+  notificationId: string;
+  userId: string;
+  channel: NotificationChannel;
+  priority: NotificationPriority;
+  /** Pre-scheduled ISO datetime — if set, quiet hours check is skipped */
+  scheduledFor?: string;
+  originalPayload: Record<string, unknown>;
+}
+ 
+export interface QuietHoursFilterOutput {
+  notificationId: string;
+  userId: string;
+  action: 'PROCEED' | 'DELAY' | 'SUPPRESS';
+  reason: string;
+  /** ISO datetime; only present when action === 'DELAY' */
+  deliverAt?: string;
+}
+ 
+/** Input/output for notification-rules Lambda */
+export interface NotificationRulesInput {
+  notificationId: string;
+  userId: string;
+  channel: NotificationChannel;
+  priority: NotificationPriority;
+  category?: string;
+  templateId?: string;
+  content: NotificationContent;
+  eventContext?: Record<string, unknown>;
+}
+ 
+export interface NotificationRulesOutput {
+  notificationId: string;
+  userId: string;
+  decision: 'SEND' | 'SKIP' | 'REDIRECT';
+  channel: NotificationChannel;
+  reason: string;
+  /** Populated when decision === 'REDIRECT' */
+  redirectToChannel?: NotificationChannel;
+}
+ 
+/** Envelope published to EventBridge / SQS for notification dispatch */
+export interface NotificationDispatchPayload {
+  notificationId: string;
+  userId: string;
+  channel: NotificationChannel;
+  priority: NotificationPriority;
+  recipient: Recipient;
+  content: NotificationContent;
+  templateId?: string;
+  scheduledFor?: string;
+  category?: string;
+  metadata?: Record<string, string>;
+}
+ 
+// SES / Pinpoint Delivery Events
+export interface SesDeliveryMessage {
+  notificationType: 'Delivery';
+  mail: SesMailObject;
+  delivery: {
+    timestamp: string;
+    processingTimeMillis: number;
+    recipients: string[];
+    smtpResponse: string;
+  };
+}
+ 
+export interface SesBounceMessage {
+  notificationType: 'Bounce';
+  mail: SesMailObject;
+  bounce: {
+    bounceType: 'Permanent' | 'Transient' | 'Undetermined';
+    bounceSubType: string;
+    bouncedRecipients: SesBouncedRecipient[];
+    timestamp: string;
+    feedbackId: string;
+  };
+}
+ 
+export interface SesComplaintMessage {
+  notificationType: 'Complaint';
+  mail: SesMailObject;
+  complaint: {
+    complainedRecipients: Array<{ emailAddress: string }>;
+    timestamp: string;
+    feedbackId: string;
+    complaintFeedbackType?: string;
+  };
+}
+ 
+export type SesNotificationMessage =
+  | SesDeliveryMessage
+  | SesBounceMessage
+  | SesComplaintMessage;
+ 
+export interface SesMailObject {
+  messageId: string;
+  timestamp: string;
+  destination: string[];
+  source: string;
+  headers?: Array<{ name: string; value: string }>;
+}
+ 
+export interface SesBouncedRecipient {
+  emailAddress: string;
+  action?: string;
+  status?: string;
+  diagnosticCode?: string;
+}
+ 
+export interface PinpointDeliveryMessage {
+  eventType:
+    | 'sms.SUCCESS'
+    | 'sms.FAILURE'
+    | 'push.SUCCESS'
+    | 'push.FAILURE'
+    | '_email.delivered'
+    | '_email.hardbounce'
+    | '_email.softbounce';
+  attributes: {
+    message_id: string;
+    campaign_id?: string;
+    destination_phone_number?: string;
+    record_status: string;
+    iso_country_code?: string;
+    mcc_mnc?: string;
+  };
+  metrics?: {
+    price_in_millicents_usd?: number;
+    duration_ms?: number;
+  };
+}
+ 
+// EventBridge Domain Events
+export interface DomainEvent<T = Record<string, unknown>> {
+  source: string;
+  detailType: string;
+  detail: T;
+  timestamp: string;
+  environment: string;
+}
+ 
+export interface NotificationDeliveredEvent {
+  notificationId: string;
+  userId: string;
+  channel: NotificationChannel;
+  provider: string;
+  providerMessageId?: string;
+  deliveredAt: string;
+}
+ 
+export interface NotificationBouncedEvent {
+  notificationId: string;
+  userId: string;
+  channel: NotificationChannel;
+  provider: string;
+  bounceType?: string;
+  bounceSubType?: string;
+  recipients: string[];
+  isPermanent: boolean;
+}
+ 
+export interface NotificationComplainedEvent {
+  notificationId: string;
+  userId: string;
+  channel: NotificationChannel;
+  feedbackType?: string;
+  recipients: string[];
+}
+ 
+export interface NotificationFailedEvent {
+  notificationId: string;
+  userId: string;
+  channel: NotificationChannel;
+  provider: string;
+  errorCode?: string;
+  errorMessage?: string;
+}
+ 

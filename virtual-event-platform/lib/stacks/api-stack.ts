@@ -9,6 +9,8 @@ import * as cognito from 'aws-cdk-lib/aws-cognito';
 import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
 import * as events from 'aws-cdk-lib/aws-events';
 import * as ssm from 'aws-cdk-lib/aws-ssm';
+import { HttpJwtAuthorizer } from 'aws-cdk-lib/aws-apigatewayv2-authorizers';
+import * as iam from 'aws-cdk-lib/aws-iam';
 
 import { Construct } from 'constructs';
 import * as path from 'path';
@@ -23,7 +25,7 @@ export interface ApiStackProps extends cdk.StackProps {
 export class ApiStack extends cdk.Stack {
 
   public readonly httpApi: apigatewayv2.HttpApi;
-  public readonly webSocketApi!: apigatewayv2.WebSocketApi;
+  public readonly webSocketApi?: apigatewayv2.WebSocketApi;
 
   constructor(scope: Construct, id: string, props: ApiStackProps) {
     super(scope, id, props);
@@ -178,6 +180,70 @@ export class ApiStack extends cdk.Stack {
       }
     );
 
+    const networkingPresenceHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingPresenceHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-presence`,
+        entry: path.join(__dirname, '../../src/handlers/networking/presence.ts'),
+        handler: 'handler',
+      }
+    );
+
+    const networkingBusinessCardHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingBusinessCardHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-business-card`,
+        entry: path.join(__dirname, '../../src/handlers/networking/business-card.ts'),
+        handler: 'handler',
+      }
+    );
+
+    const networkingEmbeddingGeneratorHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingEmbeddingGeneratorHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-embedding-generator`,
+        entry: path.join(
+          __dirname,
+          '../../src/handlers/networking/embedding-generator.ts'
+        ),
+        handler: 'handler',
+        timeout: cdk.Duration.seconds(60),
+        memorySize: 1024,
+        environment: {
+          ...lambdaDefaults.environment,
+          BEDROCK_EMBEDDING_MODEL_ID: 'amazon.titan-embed-text-v2:0',
+        },
+      }
+    );
+
+    const networkingInteractionsHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingInteractionsHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-interactions`,
+        entry: path.join(__dirname, '../../src/handlers/networking/interactions.ts'),
+        handler: 'handler',
+      }
+    );
+
+    const networkingMatchFeedbackHandler = new lambdaNodejs.NodejsFunction(
+      this,
+      'NetworkingMatchFeedbackHandler',
+      {
+        ...lambdaDefaults,
+        functionName: `vem-${props.environment}-networking-match-feedback`,
+        entry: path.join(__dirname, '../../src/handlers/networking/match-feedback.ts'),
+        handler: 'handler',
+      }
+    );
+
     // =====================================================
     // SCHEDULING SERVICE LAMBDAS
     // =====================================================
@@ -253,6 +319,11 @@ export class ApiStack extends cdk.Stack {
       boothHandler,
       leadCaptureHandler,
       networkingHandler,
+      networkingPresenceHandler,
+      networkingBusinessCardHandler,
+      networkingEmbeddingGeneratorHandler,
+      networkingInteractionsHandler,
+      networkingMatchFeedbackHandler,
       matchingHandler,
       schedulingHandler,
       chatHandler,
@@ -263,6 +334,20 @@ export class ApiStack extends cdk.Stack {
     allHandlers.forEach((handler) => {
       props.mainTable.grantReadWriteData(handler);
       props.domainEventBus.grantPutEventsTo(handler);
+    });
+
+    // Grant Bedrock model invocation permissions only to handlers
+    // that generate AI-powered networking outputs:
+    // - matchingHandler: generates AI match reasons
+    // - networkingEmbeddingGeneratorHandler: generates profile embeddings
+    [matchingHandler, networkingEmbeddingGeneratorHandler].forEach((handler) => {
+      handler.addToRolePolicy(
+        new iam.PolicyStatement({
+          effect: iam.Effect.ALLOW,
+          actions: ['bedrock:InvokeModel'],
+          resources: ['*'],
+        })
+      );
     });
 
     // =====================================================
@@ -299,34 +384,175 @@ export class ApiStack extends cdk.Stack {
       },
     });
 
+
+
     // =====================================================
-    // COGNITO AUTHORIZER
+    // COGNITO AUTHORIZER - Replaced with HttpJwtAuthorizer
     // =====================================================
 
-    const authorizer = new apigatewayv2.HttpAuthorizer(
-      this,
+    const authorizer = new HttpJwtAuthorizer(
       'CognitoAuthorizer',
+      `https://cognito-idp.${this.region}.amazonaws.com/${props.userPool.userPoolId}`,
       {
-        httpApi: this.httpApi,
-        authorizerName: 'CognitoAuthorizer',
-        type: apigatewayv2.HttpAuthorizerType.JWT,
-        identitySource: ['$request.header.Authorization'],
-
         jwtAudience: [
           ssm.StringParameter.valueForStringParameter(
             this,
             `/vem/${props.environment}/user-pool-client-id`
           ),
         ],
-
-        jwtIssuer: `https://cognito-idp.${this.region}.amazonaws.com/${props.userPool.userPoolId}`,
       }
     );
 
-    const _authorizationConfig = {
-      authorizationType: apigatewayv2.HttpAuthorizerType.JWT,
+    const authorizationConfig = {
       authorizer,
     };
+
+    // =====================================================
+    // Networking API Routes
+    // =====================================================
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/profile',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.PUT,
+        apigatewayv2.HttpMethod.PATCH,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkProfileIntegration',
+        networkingHandler
+      ),
+      ...authorizationConfig,
+    });
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/matches',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'MatchesIntegration',
+        matchingHandler
+      ),
+      ...authorizationConfig,
+    });
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/connections',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'ConnectionsIntegration',
+        networkingHandler
+      ),
+      ...authorizationConfig,
+    });
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/meetings',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'MeetingsIntegration',
+        networkingHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/presence',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.PUT,
+        apigatewayv2.HttpMethod.PATCH,
+        apigatewayv2.HttpMethod.DELETE,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingPresenceIntegration',
+        networkingPresenceHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/presence/{userId}',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingPresenceByUserIntegration',
+        networkingPresenceHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.PUT,
+        apigatewayv2.HttpMethod.PATCH,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardIntegration',
+        networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card/{userId}',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardByUserIntegration',
+        networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card/exchange',
+      methods: [apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardExchangeIntegration',
+        networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/business-card/exchanges',
+      methods: [apigatewayv2.HttpMethod.GET],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingBusinessCardExchangesIntegration',
+        networkingBusinessCardHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/profile/embedding',
+      methods: [
+        apigatewayv2.HttpMethod.GET,
+        apigatewayv2.HttpMethod.POST,
+      ],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingProfileEmbeddingIntegration',
+        networkingEmbeddingGeneratorHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/interactions',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingInteractionsIntegration',
+        networkingInteractionsHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/networking/matches/{matchId}/feedback',
+      methods: [apigatewayv2.HttpMethod.GET, apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'NetworkingMatchFeedbackIntegration',
+        networkingMatchFeedbackHandler
+      ),
+      ...authorizationConfig,
+    });
 
     // =====================================================
     // HEALTH CHECK ROUTE

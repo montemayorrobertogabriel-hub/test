@@ -647,7 +647,7 @@ class PdfWriter {
 function pdfEscapeString(str: string): string {
   // Replace non-latin1 chars with '?' then escape PDF special chars
   return str
-    .replace(/[^\u0000-\xFF]/g, '?')
+    .replace(/[^\x20-\x7E\x80-\xFF]/g, '?')
     .replace(/\\/g, '\\\\')
     .replace(/\(/g, '\\(')
     .replace(/\)/g, '\\)')

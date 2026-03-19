@@ -330,6 +330,7 @@ describe('Ticketing List Tickets Handler', () => {
 
   describe('Error handling', () => {
     test('should return 500 on database error', async () => {
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
       __mockSend.mockRejectedValueOnce(new Error('DynamoDB connection failed'));
 
       const event: any = {
@@ -341,6 +342,7 @@ describe('Ticketing List Tickets Handler', () => {
       expect(result.statusCode).toBe(500);
       const body = JSON.parse(result.body);
       expect(body.error).toBeDefined();
+      consoleErrorSpy.mockRestore();
     });
 
     test('should handle undefined Items in response', async () => {
@@ -385,6 +387,7 @@ describe('Ticketing List Tickets Handler', () => {
     });
 
     test('should return JSON error message', async () => {
+      const consoleErrorSpy = jest.spyOn(console, 'error').mockImplementation();
       __mockSend.mockRejectedValueOnce(new Error('Test error message'));
 
       const event: any = {
@@ -396,6 +399,7 @@ describe('Ticketing List Tickets Handler', () => {
       expect(result.statusCode).toBe(500);
       const body = JSON.parse(result.body);
       expect(typeof body.error).toBe('string');
+      consoleErrorSpy.mockRestore();
     });
   });
 

@@ -19,6 +19,7 @@
         "lint:fix": "eslint . --ext .ts --fix"
     },
     "dependencies": {
+        "@aws-sdk/client-athena": "^3.1009.0",
         "@aws-sdk/client-bedrock-runtime": "^3.1006.0",
         "@aws-sdk/client-chime-sdk-meetings": "^3.1009.0",
         "@aws-sdk/client-dynamodb": "^3.1006.0",

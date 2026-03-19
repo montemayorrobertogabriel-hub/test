@@ -1013,7 +1013,7 @@ export const handler = async (
     if (error instanceof z.ZodError) {
       return createResponse(400, {
         error: 'Validation error',
-        details: error.errors,
+        details: error.issues,
       });
     }
 

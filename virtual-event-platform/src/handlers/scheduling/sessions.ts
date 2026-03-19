@@ -561,3 +561,89 @@ export async function listRegistrations(
 }
 
 // getCalendar has been moved to calendar.ts
+
+// Transitions a session from SCHEDULED → LIVE (the domain model's start() method).
+// Cannot start a session that is already live, ended, or cancelled.
+export async function startSession(
+  docClient: DynamoDBDocumentClient,
+  eventBridgeClient: EventBridgeClient,
+  sessionId: string
+): Promise<Session> {
+  const now = new Date().toISOString();
+  const session = await getSession(docClient, sessionId);
+  if (!session) throw new Error('Session not found');
+
+  if (session.status === SessionStatus.LIVE) {
+    throw new Error('Session is already live');
+  }
+  if (session.status === SessionStatus.ENDED) {
+    throw new Error('Cannot start a session that has already ended');
+  }
+  if (session.status === SessionStatus.CANCELLED) {
+    throw new Error('Cannot start a cancelled session');
+  }
+
+  await docClient.send(
+    new UpdateCommand({
+      TableName: TABLE_NAME,
+      Key: { PK: `EVENT#${session.eventId}`, SK: `SESSION#${sessionId}` },
+      UpdateExpression:
+        'SET #status = :live, GSI3PK = :gsi3pk, startedAt = :startedAt, updatedAt = :updatedAt',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':live':      SessionStatus.LIVE,
+        ':gsi3pk':    `STATUS#${SessionStatus.LIVE}`,
+        ':startedAt': now,
+        ':updatedAt': now,
+      },
+    })
+  );
+
+  await publishDomainEvent(eventBridgeClient, 'SessionStarted', {
+    sessionId,
+    eventId:   session.eventId,
+    startedAt: now,
+  });
+
+  return { ...session, status: SessionStatus.LIVE, updatedAt: now };
+}
+
+// Transitions a session from LIVE → ENDED (the domain model's end() method).
+// Cannot end a session that is not currently live.
+export async function endSession(
+  docClient: DynamoDBDocumentClient,
+  eventBridgeClient: EventBridgeClient,
+  sessionId: string
+): Promise<Session> {
+  const now = new Date().toISOString();
+  const session = await getSession(docClient, sessionId);
+  if (!session) throw new Error('Session not found');
+
+  if (session.status !== SessionStatus.LIVE) {
+    throw new Error(`Cannot end a session with status ${session.status} — session must be LIVE`);
+  }
+
+  await docClient.send(
+    new UpdateCommand({
+      TableName: TABLE_NAME,
+      Key: { PK: `EVENT#${session.eventId}`, SK: `SESSION#${sessionId}` },
+      UpdateExpression:
+        'SET #status = :ended, GSI3PK = :gsi3pk, endedAt = :endedAt, updatedAt = :updatedAt',
+      ExpressionAttributeNames: { '#status': 'status' },
+      ExpressionAttributeValues: {
+        ':ended':     SessionStatus.ENDED,
+        ':gsi3pk':    `STATUS#${SessionStatus.ENDED}`,
+        ':endedAt':   now,
+        ':updatedAt': now,
+      },
+    })
+  );
+
+  await publishDomainEvent(eventBridgeClient, 'SessionEnded', {
+    sessionId,
+    eventId: session.eventId,
+    endedAt: now,
+  });
+
+  return { ...session, status: SessionStatus.ENDED, updatedAt: now };
+}

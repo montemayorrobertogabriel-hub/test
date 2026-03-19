@@ -371,7 +371,7 @@ async function addToSuppressionList(
 }
 
 // EventBridge
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
+ 
 async function publishDomainEvent<T extends object>(
   detailType: string,
   detail: T

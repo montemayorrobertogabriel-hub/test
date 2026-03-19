@@ -6,17 +6,13 @@
         "build": "tsc",
         "watch": "tsc -w",
         "test": "jest",
+        "test:watch": "jest --watch",
+        "test:coverage": "jest --coverage",
         "cdk": "cdk",
         "synth": "cdk synth",
         "deploy:dev": "cdk deploy --all -c environment=development --require-approval never",
         "deploy:staging": "cdk deploy --all -c environment=staging --require-approval broadening",
-        "deploy:prod": "cdk deploy --all -c environment=production --require-approval broadening",
-        "diff:dev": "cdk diff -c environment=development",
-        "diff:staging": "cdk diff -c environment=staging",
-        "diff:prod": "cdk diff -c environment=production",
-        "destroy:dev": "cdk destroy --all -c environment=development --force",
-        "lint": "eslint . --ext .ts",
-        "lint:fix": "eslint . --ext .ts --fix"
+        "deploy:prod": "cdk deploy --all -c environment=production --require-approval broadening"
     },
     "dependencies": {
         "@aws-sdk/client-athena": "^3.1009.0",

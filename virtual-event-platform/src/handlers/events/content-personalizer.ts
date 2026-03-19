@@ -153,7 +153,7 @@ function applyChannelAdaptations(
   channel: PersonalizeContentInput['channel']
 ): { content: NotificationContent; adaptations: string[] } {
   const adaptations: string[] = [];
-  let adapted = { ...content };
+  const adapted = { ...content };
 
   switch (channel) {
     case 'SMS': {

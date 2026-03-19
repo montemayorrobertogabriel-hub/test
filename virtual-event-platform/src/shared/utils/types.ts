@@ -314,12 +314,11 @@ function getAllowedOrigins() {
  * @param {string} origin - Request origin
  * @returns {Object} CORS headers object
  */
-function getCorsHeaders(origin: string): Record<string, string> {
+export function getCorsHeaders(origin: string = ''): Record<string, string> {
   const allowedOrigins = getAllowedOrigins();
+  const validOrigin = origin && allowedOrigins.includes(origin) ? origin : allowedOrigins[0];
   return {
-    "Access-Control-Allow-Origin": allowedOrigins.includes(origin)
-      ? origin
-      : allowedOrigins[0],
+    "Access-Control-Allow-Origin": validOrigin,
     "Access-Control-Allow-Headers":
       "Content-Type,X-Amz-Date,Authorization,X-Api-Key,X-Amz-Security-Token",
     "Access-Control-Allow-Methods": "OPTIONS,POST,GET,PATCH,DELETE,PUT",

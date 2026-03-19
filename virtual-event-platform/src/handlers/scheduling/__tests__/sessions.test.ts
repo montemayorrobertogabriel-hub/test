@@ -1,377 +1,614 @@
 // src/handlers/scheduling/__tests__/sessions.test.ts
-// Unit tests for the sessions module.
-// Covers session CRUD, conflict detection, registration, and waitlist promotion.
-// Calendar tests have moved to calendar.test.ts.
 
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { mockClient } from 'aws-sdk-client-mock';
-import 'aws-sdk-client-mock-jest';
-import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand, GetCommand } from '@aws-sdk/lib-dynamodb';
-import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
-
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import {
-    createSession, listSessions, getSession, updateSession, deleteSession,
-    registerAttendee, unregisterAttendee,
-    SessionStatus, RegistrationStatus, SessionType,
+  createSession,
+  listSessions,
+  getSession,
+  updateSession,
+  deleteSession,
+  assignSpeakerToSession,
+  registerAttendee,
+  unregisterAttendee,
+  listRegistrations,
+  SessionStatus,
+  SessionType,
+  RegistrationStatus,
 } from '../sessions';
 
-const ddbMock = mockClient(DynamoDBDocumentClient);
-const ebMock = mockClient(EventBridgeClient);
+// ─── Mock helpers ─────────────────────────────────────────────────────────────
 
-const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const eventBridgeClient = new EventBridgeClient({});
+function makeDdbClient(sendImpl: jest.Mock): DynamoDBDocumentClient {
+  return { send: sendImpl } as unknown as DynamoDBDocumentClient;
+}
 
-process.env.MAIN_TABLE_NAME = 'test-table';
-process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
+function makeEbClient(): EventBridgeClient {
+  return { send: jest.fn().mockResolvedValue({}) } as unknown as EventBridgeClient;
+}
 
 beforeEach(() => {
-    ddbMock.reset();
-    ebMock.reset();
+  process.env.MAIN_TABLE_NAME       = 'test-table';
+  process.env.DOMAIN_EVENT_BUS_NAME = 'test-bus';
 });
 
-afterAll(() => {
-    docClient.destroy();
-    eventBridgeClient.destroy();
-});
+// ─── Fixtures ─────────────────────────────────────────────────────────────────
 
-// Reusable fake session to avoid repeating the same object in every test
-const fakeSession = {
-    sessionId: 'session-1',
-    eventId: 'event-123',
-    title: 'Intro to AWS',
-    sessionType: SessionType.PRESENTATION,
-    status: SessionStatus.SCHEDULED,
-    speakers: ['speaker-1'],
-    moderators: [],
-    timeSlot: { startTime: '2026-04-01T10:00:00Z', endTime: '2026-04-01T11:00:00Z', timezone: 'UTC' },
-    streamConfig: { recordingEnabled: false, chatEnabled: true },
-    createdAt: '2026-01-01T00:00:00.000Z',
-    updatedAt: '2026-01-01T00:00:00.000Z',
+const validTimeSlot = {
+  startTime: '2024-07-17T10:00:00.000Z',
+  endTime:   '2024-07-17T11:00:00.000Z',
+  timezone:  'UTC',
 };
 
-// ─────────────────────────────────────────────
-// createSession
-// ─────────────────────────────────────────────
+const validInput = {
+  title:       'My Session',
+  sessionType: SessionType.PRESENTATION,
+  timeSlot:    validTimeSlot,
+};
+
+const makeSession = (overrides: any = {}) => ({
+  sessionId:   'session-1',
+  eventId:     'event-1',
+  title:       'My Session',
+  sessionType: SessionType.PRESENTATION,
+  status:      SessionStatus.SCHEDULED,
+  timeSlot:    validTimeSlot,
+  speakers:    [],
+  moderators:  [],
+  streamConfig: { recordingEnabled: false, chatEnabled: true },
+  createdAt:   '2024-01-01T00:00:00Z',
+  updatedAt:   '2024-01-01T00:00:00Z',
+  ...overrides,
+});
+
+const makeSpeaker = (overrides: any = {}) => ({
+  speakerId:   'speaker-1',
+  eventId:     'event-1',
+  name:        'Jane Doe',
+  socialLinks: [],
+  sessions:    [],
+  expertise:   [],
+  createdAt:   '2024-01-01T00:00:00Z',
+  updatedAt:   '2024-01-01T00:00:00Z',
+  ...overrides,
+});
+
+// ─── createSession ────────────────────────────────────────────────────────────
+
 describe('createSession', () => {
-    it('should create a session when no conflicts exist', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [] });
-        ddbMock.on(PutCommand).resolves({});
-        ddbMock.on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('returns a session with the provided title', async () => {
+    // conflict-detector → no conflicts, PutCommand, EB publish
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await createSession(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.title).toBe('My Session');
+  });
 
-        const result = await createSession(docClient, eventBridgeClient, 'event-123', {
-            title: 'Intro to AWS',
-            sessionType: SessionType.PRESENTATION,
-            timeSlot: { startTime: '2026-04-01T10:00:00Z', endTime: '2026-04-01T11:00:00Z', timezone: 'UTC' },
-            speakerIds: ['speaker-1'],
-        });
+  it('returns a session with the correct eventId', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await createSession(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.eventId).toBe('event-1');
+  });
 
-        expect(result.title).toBe('Intro to AWS');
-        expect(result.sessionId).toBeDefined();
-        expect(result.status).toBe(SessionStatus.DRAFT);
-        expect(result.speakers).toContain('speaker-1');
-    });
+  it('assigns a non-empty sessionId (ULID)', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await createSession(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.sessionId).toBeTruthy();
+    expect(typeof result.sessionId).toBe('string');
+  });
 
-    it('should throw a conflict error when speaker is double-booked', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [{
-                sessionId: 'session-existing',
-                title: 'Existing Session',
-                status: SessionStatus.SCHEDULED,
-                timeSlot: { startTime: '2026-04-01T10:00:00Z', endTime: '2026-04-01T11:00:00Z', timezone: 'UTC' },
-            }],
-        });
+  it('creates the session with DRAFT status', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await createSession(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.status).toBe(SessionStatus.DRAFT);
+  });
 
-        await expect(
-            createSession(docClient, eventBridgeClient, 'event-123', {
-                title: 'New Session',
-                sessionType: SessionType.PRESENTATION,
-                timeSlot: { startTime: '2026-04-01T10:00:00Z', endTime: '2026-04-01T11:00:00Z', timezone: 'UTC' },
-                speakerIds: ['speaker-1'],
-            })
-        ).rejects.toThrow('Schedule conflict detected');
-    });
+  it('initialises speakers and moderators as empty arrays', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await createSession(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.speakers).toEqual([]);
+    expect(result.moderators).toEqual([]);
+  });
 
-    it('should throw if endTime is before startTime', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [] });
+  it('defaults streamConfig when not provided', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await createSession(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.streamConfig).toEqual({ recordingEnabled: false, chatEnabled: true });
+  });
 
-        await expect(
-            createSession(docClient, eventBridgeClient, 'event-123', {
-                title: 'Bad Session',
-                sessionType: SessionType.PRESENTATION,
-                timeSlot: { startTime: '2026-04-01T11:00:00Z', endTime: '2026-04-01T10:00:00Z', timezone: 'UTC' },
-            })
-        ).rejects.toThrow('endTime must be after startTime');
-    });
+  it('throws when endTime is not after startTime', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await expect(
+      createSession(makeDdbClient(send), makeEbClient(), 'event-1', {
+        ...validInput,
+        timeSlot: {
+          startTime: '2024-07-17T11:00:00.000Z',
+          endTime:   '2024-07-17T10:00:00.000Z',
+          timezone:  'UTC',
+        },
+      })
+    ).rejects.toThrow('endTime must be after startTime');
+  });
 
-    it('should publish a SessionCreated domain event', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [] });
-        ddbMock.on(PutCommand).resolves({});
-        ddbMock.on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('throws a 409 conflict error when a scheduling conflict is detected', async () => {
+    // validateSessionSlot internals call checkSpeakerConflict which calls docClient.send
+    // returning a conflicting session triggers the 409 path
+    const conflictingSession = makeSession({ sessionId: 'other-session' });
+    const send = jest.fn().mockResolvedValue({ Items: [conflictingSession] });
+    const input = {
+      ...validInput,
+      speakerIds: ['speaker-1'],
+      timeSlot: {
+        startTime: '2024-07-17T10:30:00.000Z',
+        endTime:   '2024-07-17T11:30:00.000Z',
+        timezone:  'UTC',
+      },
+    };
+    try {
+      await createSession(makeDdbClient(send), makeEbClient(), 'event-1', input);
+      fail('Expected an error to be thrown');
+    } catch (err: any) {
+      expect(err.statusCode).toBe(409);
+    }
+  });
 
-        await createSession(docClient, eventBridgeClient, 'event-123', {
-            title: 'New Session',
-            sessionType: SessionType.KEYNOTE,
-            timeSlot: { startTime: '2026-04-01T09:00:00Z', endTime: '2026-04-01T10:00:00Z', timezone: 'UTC' },
-        });
-
-        expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-            Entries: expect.arrayContaining([
-                expect.objectContaining({ DetailType: 'SessionCreated' }),
-            ]),
-        });
-    });
+  it('publishes a SessionCreated domain event', async () => {
+    const ddbSend = jest.fn().mockResolvedValue({ Items: [] });
+    const ebSend  = jest.fn().mockResolvedValue({});
+    const eb      = { send: ebSend } as unknown as EventBridgeClient;
+    await createSession(makeDdbClient(ddbSend), eb, 'event-1', validInput);
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('SessionCreated');
+  });
 });
 
-// ─────────────────────────────────────────────
-// listSessions
-// ─────────────────────────────────────────────
+// ─── listSessions ─────────────────────────────────────────────────────────────
+
 describe('listSessions', () => {
-    it('should return all sessions for an event sorted by start time', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [
-                { ...fakeSession, sessionId: 'session-2', timeSlot: { startTime: '2026-04-01T14:00:00Z', endTime: '2026-04-01T15:00:00Z', timezone: 'UTC' } },
-                { ...fakeSession, sessionId: 'session-1', timeSlot: { startTime: '2026-04-01T10:00:00Z', endTime: '2026-04-01T11:00:00Z', timezone: 'UTC' } },
-            ],
-        });
+  it('returns an empty array when there are no sessions', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await listSessions(makeDdbClient(send), 'event-1');
+    expect(result).toEqual([]);
+  });
 
-        const result = await listSessions(docClient, 'event-123');
+  it('returns all sessions for the event', async () => {
+    const sessions = [makeSession(), makeSession({ sessionId: 'session-2' })];
+    const send     = jest.fn().mockResolvedValue({ Items: sessions });
+    const result   = await listSessions(makeDdbClient(send), 'event-1');
+    expect(result).toHaveLength(2);
+  });
 
-        expect(result[0].sessionId).toBe('session-1');
-        expect(result[1].sessionId).toBe('session-2');
-    });
+  it('queries by trackId using GSI2 when trackId filter is provided', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await listSessions(makeDdbClient(send), 'event-1', { trackId: 'track-1' });
+    const params = send.mock.calls[0][0].input;
+    expect(params.IndexName).toBe('GSI2');
+    expect(params.ExpressionAttributeValues[':pk']).toBe('TRACK#track-1');
+  });
 
-    it('should filter sessions by status', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [
-                { ...fakeSession, sessionId: 'session-1', status: SessionStatus.SCHEDULED },
-                { ...fakeSession, sessionId: 'session-2', status: SessionStatus.CANCELLED },
-            ],
-        });
+  it('queries the primary table when no trackId filter', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await listSessions(makeDdbClient(send), 'event-1');
+    const params = send.mock.calls[0][0].input;
+    expect(params.IndexName).toBeUndefined();
+    expect(params.ExpressionAttributeValues[':pk']).toBe('EVENT#event-1');
+  });
 
-        const result = await listSessions(docClient, 'event-123', { status: SessionStatus.SCHEDULED });
+  it('filters results by status when provided', async () => {
+    const sessions = [
+      makeSession({ sessionId: 's1', status: SessionStatus.SCHEDULED }),
+      makeSession({ sessionId: 's2', status: SessionStatus.CANCELLED }),
+    ];
+    const send = jest.fn().mockResolvedValue({ Items: sessions });
+    const result = await listSessions(makeDdbClient(send), 'event-1', { status: SessionStatus.SCHEDULED });
+    expect(result).toHaveLength(1);
+    expect(result[0].sessionId).toBe('s1');
+  });
 
-        expect(result).toHaveLength(1);
-        expect(result[0].sessionId).toBe('session-1');
-    });
+  it('filters results by speakerId when provided', async () => {
+    const sessions = [
+      makeSession({ sessionId: 's1', speakers: ['speaker-1'] }),
+      makeSession({ sessionId: 's2', speakers: ['speaker-2'] }),
+    ];
+    const send = jest.fn().mockResolvedValue({ Items: sessions });
+    const result = await listSessions(makeDdbClient(send), 'event-1', { speakerId: 'speaker-1' });
+    expect(result).toHaveLength(1);
+    expect(result[0].sessionId).toBe('s1');
+  });
 
-    it('should filter sessions by speakerId', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [
-                { ...fakeSession, sessionId: 'session-1', speakers: ['speaker-1'] },
-                { ...fakeSession, sessionId: 'session-2', speakers: ['speaker-2'] },
-            ],
-        });
-
-        const result = await listSessions(docClient, 'event-123', { speakerId: 'speaker-1' });
-
-        expect(result).toHaveLength(1);
-        expect(result[0].sessionId).toBe('session-1');
-    });
+  it('returns sessions sorted by startTime ascending', async () => {
+    const sessions = [
+      makeSession({ sessionId: 's2', timeSlot: { startTime: '2024-07-17T14:00:00Z', endTime: '2024-07-17T15:00:00Z', timezone: 'UTC' } }),
+      makeSession({ sessionId: 's1', timeSlot: { startTime: '2024-07-17T10:00:00Z', endTime: '2024-07-17T11:00:00Z', timezone: 'UTC' } }),
+    ];
+    const send = jest.fn().mockResolvedValue({ Items: sessions });
+    const result = await listSessions(makeDdbClient(send), 'event-1');
+    expect(result[0].sessionId).toBe('s1');
+    expect(result[1].sessionId).toBe('s2');
+  });
 });
 
-// ─────────────────────────────────────────────
-// getSession
-// ─────────────────────────────────────────────
+// ─── getSession ───────────────────────────────────────────────────────────────
+
 describe('getSession', () => {
-    it('should return a session when found', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [fakeSession] });
+  it('returns null when the session does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await getSession(makeDdbClient(send), 'missing');
+    expect(result).toBeNull();
+  });
 
-        const result = await getSession(docClient, 'session-1');
+  it('returns the session when found via GSI1', async () => {
+    const session = makeSession();
+    const send    = jest.fn().mockResolvedValue({ Items: [session] });
+    const result  = await getSession(makeDdbClient(send), 'session-1');
+    expect(result?.sessionId).toBe('session-1');
+  });
 
-        expect(result).not.toBeNull();
-        expect(result?.sessionId).toBe('session-1');
-    });
-
-    it('should return null when session is not found', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-        const result = await getSession(docClient, 'nonexistent-session');
-
-        expect(result).toBeNull();
-    });
+  it('queries GSI1 with the correct key expressions', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await getSession(makeDdbClient(send), 'session-xyz');
+    const params = send.mock.calls[0][0].input;
+    expect(params.IndexName).toBe('GSI1');
+    expect(params.ExpressionAttributeValues[':pk']).toBe('SESSION#session-xyz');
+    expect(params.ExpressionAttributeValues[':sk']).toBe('METADATA');
+  });
 });
 
-// ─────────────────────────────────────────────
-// updateSession
-// ─────────────────────────────────────────────
+// ─── updateSession ────────────────────────────────────────────────────────────
+
 describe('updateSession', () => {
-    it('should update a session and return the updated data', async () => {
-        ddbMock
-            .on(QueryCommand).resolves({ Items: [fakeSession] })
-            .on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('throws "Session not found" when the session does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await expect(
+      updateSession(makeDdbClient(send), makeEbClient(), 'missing', { title: 'New' })
+    ).rejects.toThrow('Session not found');
+  });
 
-        const result = await updateSession(docClient, eventBridgeClient, 'session-1', { title: 'Updated Title' });
+  it('throws when trying to update an ENDED session', async () => {
+    const ended = makeSession({ status: SessionStatus.ENDED });
+    const send  = jest.fn().mockResolvedValueOnce({ Items: [ended] });
+    await expect(
+      updateSession(makeDdbClient(send), makeEbClient(), 'session-1', { title: 'New' })
+    ).rejects.toThrow('Cannot update a session with status ENDED');
+  });
 
-        expect(result.title).toBe('Updated Title');
-        expect(result.sessionId).toBe('session-1');
-    });
+  it('throws when trying to update a CANCELLED session', async () => {
+    const cancelled = makeSession({ status: SessionStatus.CANCELLED });
+    const send      = jest.fn().mockResolvedValueOnce({ Items: [cancelled] });
+    await expect(
+      updateSession(makeDdbClient(send), makeEbClient(), 'session-1', { title: 'New' })
+    ).rejects.toThrow('Cannot update a session with status CANCELLED');
+  });
 
-    it('should throw if session does not exist', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [] });
+  it('returns the updated session with the new title', async () => {
+    const existing = makeSession({ status: SessionStatus.DRAFT });
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] }) // getSession
+      .mockResolvedValue({});                        // UpdateCommand + EB
+    const result = await updateSession(makeDdbClient(send), makeEbClient(), 'session-1', { title: 'Updated Title' });
+    expect(result.title).toBe('Updated Title');
+  });
 
-        await expect(
-            updateSession(docClient, eventBridgeClient, 'nonexistent', { title: 'New Title' })
-        ).rejects.toThrow('Session not found');
-    });
+  it('preserves fields that were not updated', async () => {
+    const existing = makeSession({ status: SessionStatus.DRAFT });
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const result = await updateSession(makeDdbClient(send), makeEbClient(), 'session-1', { title: 'New Title' });
+    expect(result.sessionType).toBe(SessionType.PRESENTATION);
+    expect(result.timeSlot).toEqual(validTimeSlot);
+  });
 
-    it('should throw if session is already ended', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [{ ...fakeSession, status: SessionStatus.ENDED }],
-        });
-
-        await expect(
-            updateSession(docClient, eventBridgeClient, 'session-1', { title: 'New Title' })
-        ).rejects.toThrow('Cannot update a session with status ENDED');
-    });
-
-    it('should throw if session is already cancelled', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [{ ...fakeSession, status: SessionStatus.CANCELLED }],
-        });
-
-        await expect(
-            updateSession(docClient, eventBridgeClient, 'session-1', { title: 'New Title' })
-        ).rejects.toThrow('Cannot update a session with status CANCELLED');
-    });
+  it('publishes a SessionUpdated domain event', async () => {
+    const existing = makeSession({ status: SessionStatus.DRAFT });
+    const ddbSend  = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await updateSession(makeDdbClient(ddbSend), eb, 'session-1', { title: 'Updated' });
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('SessionUpdated');
+  });
 });
 
-// ─────────────────────────────────────────────
-// deleteSession (cancel)
-// ─────────────────────────────────────────────
+// ─── deleteSession ────────────────────────────────────────────────────────────
+
 describe('deleteSession', () => {
-    it('should cancel a scheduled session', async () => {
-        ddbMock
-            .on(QueryCommand).resolves({ Items: [fakeSession] })
-            .on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('throws "Session not found" when the session does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await expect(
+      deleteSession(makeDdbClient(send), makeEbClient(), 'missing')
+    ).rejects.toThrow('Session not found');
+  });
 
-        await expect(deleteSession(docClient, eventBridgeClient, 'session-1')).resolves.not.toThrow();
-        expect(ddbMock).toHaveReceivedCommandTimes(UpdateCommand, 1);
-    });
+  it('throws when trying to cancel a LIVE session', async () => {
+    const live = makeSession({ status: SessionStatus.LIVE });
+    const send = jest.fn().mockResolvedValueOnce({ Items: [live] });
+    await expect(
+      deleteSession(makeDdbClient(send), makeEbClient(), 'session-1')
+    ).rejects.toThrow('Cannot cancel a session that is currently live');
+  });
 
-    it('should throw if session is currently live', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [{ ...fakeSession, status: SessionStatus.LIVE }],
-        });
+  it('resolves without error when session is in SCHEDULED status', async () => {
+    const scheduled = makeSession({ status: SessionStatus.SCHEDULED });
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [scheduled] })
+      .mockResolvedValue({});
+    await expect(
+      deleteSession(makeDdbClient(send), makeEbClient(), 'session-1')
+    ).resolves.toBeUndefined();
+  });
 
-        await expect(
-            deleteSession(docClient, eventBridgeClient, 'session-1')
-        ).rejects.toThrow('Cannot cancel a session that is currently live');
-    });
+  it('resolves without error when session is in DRAFT status', async () => {
+    const draft = makeSession({ status: SessionStatus.DRAFT });
+    const send  = jest.fn()
+      .mockResolvedValueOnce({ Items: [draft] })
+      .mockResolvedValue({});
+    await expect(
+      deleteSession(makeDdbClient(send), makeEbClient(), 'session-1')
+    ).resolves.toBeUndefined();
+  });
 
-    it('should publish a SessionCancelled domain event', async () => {
-        ddbMock
-            .on(QueryCommand).resolves({ Items: [fakeSession] })
-            .on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
-
-        await deleteSession(docClient, eventBridgeClient, 'session-1');
-
-        expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-            Entries: expect.arrayContaining([
-                expect.objectContaining({ DetailType: 'SessionCancelled' }),
-            ]),
-        });
-    });
+  it('publishes a SessionCancelled domain event', async () => {
+    const scheduled = makeSession({ status: SessionStatus.SCHEDULED });
+    const ddbSend   = jest.fn()
+      .mockResolvedValueOnce({ Items: [scheduled] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await deleteSession(makeDdbClient(ddbSend), eb, 'session-1');
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('SessionCancelled');
+  });
 });
 
-// ─────────────────────────────────────────────
-// registerAttendee
-// ─────────────────────────────────────────────
+// ─── assignSpeakerToSession ───────────────────────────────────────────────────
+
+describe('assignSpeakerToSession', () => {
+  it('throws "Session not found" when the session does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await expect(
+      assignSpeakerToSession(makeDdbClient(send), makeEbClient(), 'missing', 'speaker-1')
+    ).rejects.toThrow('Session not found');
+  });
+
+  it('throws "Speaker not found" when the speaker does not exist', async () => {
+    const session = makeSession();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] })  // getSession
+      .mockResolvedValueOnce({ Items: [] });          // getSpeaker → null
+    await expect(
+      assignSpeakerToSession(makeDdbClient(send), makeEbClient(), 'session-1', 'missing-speaker')
+    ).rejects.toThrow('Speaker not found');
+  });
+
+  it('throws when the speaker is already assigned to the session', async () => {
+    const session = makeSession({ speakers: ['speaker-1'] });
+    const speaker = makeSpeaker();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] }) // getSession
+      .mockResolvedValueOnce({ Items: [speaker] }); // getSpeaker
+    await expect(
+      assignSpeakerToSession(makeDdbClient(send), makeEbClient(), 'session-1', 'speaker-1')
+    ).rejects.toThrow('Speaker is already assigned to this session');
+  });
+
+  it('returns the session with the speaker added when no conflict', async () => {
+    const session = makeSession({ speakers: [] });
+    const speaker = makeSpeaker();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] }) // getSession
+      .mockResolvedValueOnce({ Items: [speaker] }) // getSpeaker
+      .mockResolvedValueOnce({ Items: [] })         // checkSpeakerConflict
+      .mockResolvedValue({});                        // UpdateCommands + EB
+    const result = await assignSpeakerToSession(makeDdbClient(send), makeEbClient(), 'session-1', 'speaker-1');
+    expect(result.speakers).toContain('speaker-1');
+  });
+
+  it('publishes a SpeakerAssigned domain event', async () => {
+    const session = makeSession({ speakers: [] });
+    const speaker = makeSpeaker();
+    const ddbSend = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] })
+      .mockResolvedValueOnce({ Items: [speaker] })
+      .mockResolvedValueOnce({ Items: [] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await assignSpeakerToSession(makeDdbClient(ddbSend), eb, 'session-1', 'speaker-1');
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('SpeakerAssigned');
+  });
+});
+
+// ─── registerAttendee ─────────────────────────────────────────────────────────
+
 describe('registerAttendee', () => {
-    it('should register a user when session has capacity', async () => {
-        // Call order: 1) getSession (QueryCommand), 2) check existing registration (GetCommand), 3) count registered (QueryCommand)
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [{ ...fakeSession, capacity: 10 }] })  // 1st QueryCommand: getSession
-            .resolvesOnce({ Items: [] });                                  // 2nd QueryCommand: count registered = 0
-        ddbMock.on(GetCommand).resolves({ Item: undefined });             // GetCommand: no existing registration
-        ddbMock.on(PutCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('throws "Session not found" when the session does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await expect(
+      registerAttendee(makeDdbClient(send), makeEbClient(), 'missing', 'user-1')
+    ).rejects.toThrow('Session not found');
+  });
 
-        const result = await registerAttendee(docClient, eventBridgeClient, 'session-1', 'user-abc');
+  it('throws when trying to register for a CANCELLED session', async () => {
+    const cancelled = makeSession({ status: SessionStatus.CANCELLED });
+    const send = jest.fn().mockResolvedValueOnce({ Items: [cancelled] });
+    await expect(
+      registerAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1')
+    ).rejects.toThrow('Cannot register for a session with status CANCELLED');
+  });
 
-        expect(result.status).toBe(RegistrationStatus.REGISTERED);
-        expect(result.userId).toBe('user-abc');
-    });
+  it('throws when trying to register for an ENDED session', async () => {
+    const ended = makeSession({ status: SessionStatus.ENDED });
+    const send  = jest.fn().mockResolvedValueOnce({ Items: [ended] });
+    await expect(
+      registerAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1')
+    ).rejects.toThrow('Cannot register for a session with status ENDED');
+  });
 
-    it('should add user to waitlist when session is at capacity', async () => {
-        // Call order: 1) getSession (QueryCommand), 2) check existing registration (GetCommand), 3) count registered (QueryCommand)
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [{ ...fakeSession, capacity: 1 }] })          // 1st QueryCommand: getSession
-            .resolvesOnce({ Items: [{ userId: 'other-user' }] });                 // 2nd QueryCommand: 1 registered = full
-        ddbMock.on(GetCommand).resolves({ Item: undefined });                    // GetCommand: no existing registration
-        ddbMock.on(PutCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('throws when the user is already registered', async () => {
+    const session = makeSession();
+    const existingReg = { status: RegistrationStatus.REGISTERED };
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] })   // getSession
+      .mockResolvedValueOnce({ Item: existingReg }); // GetCommand for existing registration
+    await expect(
+      registerAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1')
+    ).rejects.toThrow('already registered');
+  });
 
-        const result = await registerAttendee(docClient, eventBridgeClient, 'session-1', 'user-abc');
+  it('returns a REGISTERED registration when session is not at capacity', async () => {
+    const session = makeSession({ capacity: 10 });
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] })  // getSession
+      .mockResolvedValueOnce({ Item: undefined })   // no existing registration
+      .mockResolvedValueOnce({ Items: [] })          // current registration count = 0
+      .mockResolvedValue({});                         // PutCommand + EB
+    const result = await registerAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1');
+    expect(result.status).toBe(RegistrationStatus.REGISTERED);
+  });
 
-        expect(result.status).toBe(RegistrationStatus.WAITLISTED);
-    });
+  it('returns a WAITLISTED registration when session is at capacity', async () => {
+    const session = makeSession({ capacity: 1 });
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] })                // getSession
+      .mockResolvedValueOnce({ Item: undefined })                 // no existing registration
+      .mockResolvedValueOnce({ Items: [{ userId: 'other' }] })   // count = 1 (at capacity)
+      .mockResolvedValue({});                                      // PutCommand + EB
+    const result = await registerAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1');
+    expect(result.status).toBe(RegistrationStatus.WAITLISTED);
+  });
 
-    it('should throw if user is already registered', async () => {
-        ddbMock
-            .on(QueryCommand).resolves({ Items: [fakeSession] })
-            .on(GetCommand).resolves({ Item: { status: RegistrationStatus.REGISTERED } });
+  it('allows re-registration when previous registration was CANCELLED', async () => {
+    const session = makeSession();
+    const cancelledReg = { status: RegistrationStatus.CANCELLED };
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] })    // getSession
+      .mockResolvedValueOnce({ Item: cancelledReg })  // existing but cancelled → ok
+      .mockResolvedValueOnce({ Items: [] })            // current count
+      .mockResolvedValue({});                           // PutCommand + EB
+    const result = await registerAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1');
+    expect(result.status).toBe(RegistrationStatus.REGISTERED);
+  });
 
-        await expect(
-            registerAttendee(docClient, eventBridgeClient, 'session-1', 'user-abc')
-        ).rejects.toThrow('User is already registered for this session');
-    });
-
-    it('should throw if session is cancelled', async () => {
-        ddbMock.on(QueryCommand).resolves({
-            Items: [{ ...fakeSession, status: SessionStatus.CANCELLED }],
-        });
-
-        await expect(
-            registerAttendee(docClient, eventBridgeClient, 'session-1', 'user-abc')
-        ).rejects.toThrow('Cannot register for a session with status CANCELLED');
-    });
+  it('publishes an AttendeeRegistered domain event', async () => {
+    const session = makeSession();
+    const ddbSend = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] })
+      .mockResolvedValueOnce({ Item: undefined })
+      .mockResolvedValueOnce({ Items: [] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await registerAttendee(makeDdbClient(ddbSend), eb, 'session-1', 'user-1');
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('AttendeeRegistered');
+  });
 });
 
-// ─────────────────────────────────────────────
-// unregisterAttendee
-// ─────────────────────────────────────────────
+// ─── unregisterAttendee ───────────────────────────────────────────────────────
+
 describe('unregisterAttendee', () => {
-    it('should cancel a registration successfully', async () => {
-        ddbMock
-            .on(GetCommand).resolves({ Item: { status: RegistrationStatus.REGISTERED, userId: 'user-abc' } })
-            .on(UpdateCommand).resolves({})
-            .on(QueryCommand).resolves({ Items: [] });
-        ebMock.on(PutEventsCommand).resolves({});
+  it('throws "Registration not found" when there is no registration', async () => {
+    const session = makeSession();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [session] }) // getSession in the outer flow — but unregister calls GetCommand first
+      .mockResolvedValueOnce({ Item: undefined }); // GetCommand → not found
+    // unregisterAttendee starts with a GetCommand directly (no getSession call)
+    const directSend = jest.fn().mockResolvedValueOnce({ Item: undefined });
+    await expect(
+      unregisterAttendee(makeDdbClient(directSend), makeEbClient(), 'session-1', 'user-1')
+    ).rejects.toThrow('Registration not found');
+  });
 
-        await expect(
-            unregisterAttendee(docClient, eventBridgeClient, 'session-1', 'user-abc')
-        ).resolves.not.toThrow();
-    });
+  it('throws "Registration not found" when registration is already CANCELLED', async () => {
+    const cancelledReg = { userId: 'user-1', status: RegistrationStatus.CANCELLED };
+    const send = jest.fn().mockResolvedValueOnce({ Item: cancelledReg });
+    await expect(
+      unregisterAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1')
+    ).rejects.toThrow('Registration not found');
+  });
 
-    it('should promote the first waitlisted user when a seat opens up', async () => {
-        ddbMock
-            .on(GetCommand).resolves({ Item: { status: RegistrationStatus.REGISTERED, userId: 'user-abc' } })
-            .on(UpdateCommand).resolves({})
-            .on(QueryCommand).resolves({ Items: [{ userId: 'waitlisted-user' }] });
-        ebMock.on(PutEventsCommand).resolves({});
+  it('resolves when the registration exists and is active', async () => {
+    const activeReg = { userId: 'user-1', status: RegistrationStatus.REGISTERED };
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Item: activeReg })  // GetCommand
+      .mockResolvedValueOnce({})                    // UpdateCommand (cancel)
+      .mockResolvedValueOnce({ Items: [] })         // QueryCommand (waitlist check — empty)
+      .mockResolvedValue({});                        // EB publish
+    await expect(
+      unregisterAttendee(makeDdbClient(send), makeEbClient(), 'session-1', 'user-1')
+    ).resolves.toBeUndefined();
+  });
 
-        await unregisterAttendee(docClient, eventBridgeClient, 'session-1', 'user-abc');
+  it('promotes the first waitlisted user when a spot opens up', async () => {
+    const activeReg   = { userId: 'user-1', status: RegistrationStatus.REGISTERED };
+    const waitlisted  = { userId: 'user-2', status: RegistrationStatus.WAITLISTED };
+    const ddbSend = jest.fn()
+      .mockResolvedValueOnce({ Item: activeReg })       // GetCommand
+      .mockResolvedValueOnce({})                         // UpdateCommand (cancel user-1)
+      .mockResolvedValueOnce({ Items: [waitlisted] })   // QueryCommand (waitlist — user-2 found)
+      .mockResolvedValueOnce({})                         // UpdateCommand (promote user-2)
+      .mockResolvedValue({});                             // EB publishes
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await unregisterAttendee(makeDdbClient(ddbSend), eb, 'session-1', 'user-1');
+    // AttendeePromotedFromWaitlist + AttendeeUnregistered = 2 events
+    expect(ebSend).toHaveBeenCalledTimes(2);
+    const detailTypes = ebSend.mock.calls.map(
+      (c) => c[0].input.Entries[0].DetailType
+    );
+    expect(detailTypes).toContain('AttendeePromotedFromWaitlist');
+    expect(detailTypes).toContain('AttendeeUnregistered');
+  });
 
-        expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-            Entries: expect.arrayContaining([
-                expect.objectContaining({ DetailType: 'AttendeePromotedFromWaitlist' }),
-            ]),
-        });
-    });
+  it('only publishes AttendeeUnregistered when waitlist is empty', async () => {
+    const activeReg = { userId: 'user-1', status: RegistrationStatus.REGISTERED };
+    const ddbSend   = jest.fn()
+      .mockResolvedValueOnce({ Item: activeReg })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Items: [] }) // empty waitlist
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await unregisterAttendee(makeDdbClient(ddbSend), eb, 'session-1', 'user-1');
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('AttendeeUnregistered');
+  });
+});
 
-    it('should throw if registration is not found', async () => {
-        ddbMock.on(GetCommand).resolves({ Item: undefined });
+// ─── listRegistrations ────────────────────────────────────────────────────────
 
-        await expect(
-            unregisterAttendee(docClient, eventBridgeClient, 'session-1', 'user-abc')
-        ).rejects.toThrow('Registration not found');
-    });
+describe('listRegistrations', () => {
+  it('returns an empty array when there are no registrations', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await listRegistrations(makeDdbClient(send), 'session-1');
+    expect(result).toEqual([]);
+  });
+
+  it('returns all registrations for the session', async () => {
+    const items = [
+      { registrationId: 'r1', userId: 'u1', status: RegistrationStatus.REGISTERED },
+      { registrationId: 'r2', userId: 'u2', status: RegistrationStatus.WAITLISTED },
+    ];
+    const send = jest.fn().mockResolvedValue({ Items: items });
+    const result = await listRegistrations(makeDdbClient(send), 'session-1');
+    expect(result).toHaveLength(2);
+  });
+
+  it('queries with the correct PK and REGISTRATION# prefix', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await listRegistrations(makeDdbClient(send), 'session-abc');
+    const params = send.mock.calls[0][0].input;
+    expect(params.ExpressionAttributeValues[':pk']).toBe('SESSION#session-abc');
+    expect(params.ExpressionAttributeValues[':sk']).toBe('REGISTRATION#');
+  });
 });
 

@@ -148,7 +148,7 @@ async function submitQuestion(
   const now = new Date().toISOString();
   const questionId = ulid();
 
-  // POINT 1: Get Q&A session and validate it exists and is open
+  // Get Q&A session and validate it exists and is open
   const qaSession = await getQASession(sessionId);
   if (!qaSession) {
     throw new Error('Q&A session not found');
@@ -157,7 +157,7 @@ async function submitQuestion(
     throw new Error('Q&A session is not accepting questions');
   }
 
-  // POINT 2: Check how many questions the user already submitted against the session limit
+  // Check how many questions the user already submitted against the session limit
   const userQuestionsResult = await docClient.send(
     new QueryCommand({
       TableName: TABLE_NAME,
@@ -174,13 +174,13 @@ async function submitQuestion(
     throw new Error(`Maximum ${qaSession.settings.maxQuestionsPerUser} questions per user allowed`);
   }
 
-  // POINT 3: Fetch user profile to get their name and avatar
+  // Fetch user profile to get their name and avatar
   const userProfile = await getUserProfile(userId);
   if (!userProfile && !input.anonymous) {
     throw new Error('User profile not found');
   }
 
-  // POINT 4: Determine initial status — PENDING if moderation required, else APPROVED
+  // Determine initial status — PENDING if moderation required, else APPROVED
   const initialStatus = qaSession.settings.requireModeration ? 'PENDING' : 'APPROVED';
 
   const question: Question = {
@@ -199,7 +199,7 @@ async function submitQuestion(
     askedAt: now,
   };
 
-  // POINT 5: Save question to DynamoDB with GSI keys for querying by session, user, and status
+  // Save question to DynamoDB with GSI keys for querying by session, user, and status
   await docClient.send(
     new PutCommand({
       TableName: TABLE_NAME,
@@ -216,7 +216,7 @@ async function submitQuestion(
     })
   );
 
-  // POINT 6: Increment the question count on the Q&A session record
+  // Increment the question count on the Q&A session record
   await docClient.send(
     new UpdateCommand({
       TableName: TABLE_NAME,
@@ -231,7 +231,7 @@ async function submitQuestion(
     })
   );
 
-  // POINT 7: Publish QuestionSubmitted event to EventBridge so other services can react
+  // Publish QuestionSubmitted event to EventBridge so other services can react
   await publishDomainEvent('QuestionSubmitted', 'vem.communication.qa', {
     questionId,
     qaSessionId: qaSession.qaSessionId,

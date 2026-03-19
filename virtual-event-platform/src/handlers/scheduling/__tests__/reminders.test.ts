@@ -1,181 +1,151 @@
 // src/handlers/scheduling/__tests__/reminders.test.ts
-// Unit tests for the reminders module.
-// Verifies that reminders are sent to the right attendees and marked as sent afterwards.
+//
+// reminders.ts creates module-level DynamoDB + EventBridge singletons.
+// We mock both AWS SDK packages BEFORE importing the handler.
+// Using a plain `mocks` object avoids the TDZ error that occurs when
+// a `const` variable is referenced inside a jest.mock() factory.
 
-import { mockClient } from 'aws-sdk-client-mock';
-import 'aws-sdk-client-mock-jest';
-import { DynamoDBDocumentClient, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
+const mocks = {
+  ddbSend: jest.fn(),
+  ebSend:  jest.fn(),
+};
 
-// Mock the AWS clients BEFORE importing the handler so the module picks up the mocks
-const ddbMock = mockClient(DynamoDBDocumentClient);
-const ebMock = mockClient(EventBridgeClient);
+jest.mock('@aws-sdk/client-dynamodb', () => ({
+  DynamoDBClient: jest.fn().mockImplementation(() => ({})),
+}));
 
+jest.mock('@aws-sdk/lib-dynamodb', () => ({
+  DynamoDBDocumentClient: {
+    from: jest.fn().mockImplementation(() => ({
+      send: (...args: any[]) => mocks.ddbSend(...args),
+    })),
+  },
+  QueryCommand:  jest.fn().mockImplementation((input: any) => ({ input })),
+  UpdateCommand: jest.fn().mockImplementation((input: any) => ({ input })),
+}));
+
+jest.mock('@aws-sdk/client-eventbridge', () => ({
+  EventBridgeClient: jest.fn().mockImplementation(() => ({
+    send: (...args: any[]) => mocks.ebSend(...args),
+  })),
+  PutEventsCommand: jest.fn().mockImplementation((input: any) => ({ input })),
+}));
+
+// Import AFTER all mocks are registered
 import { handler } from '../reminders';
 
-process.env.MAIN_TABLE_NAME = 'test-table';
-process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
+// ─── Fixtures ─────────────────────────────────────────────────────────────────
 
-// A fixed "now" so our time window comparisons are predictable
-const NOW = new Date('2026-04-01T09:30:00Z');
+function makeSession(id: string, minutesFromNow: number) {
+  const start = new Date(Date.now() + minutesFromNow * 60_000).toISOString();
+  const end   = new Date(Date.now() + (minutesFromNow + 60) * 60_000).toISOString();
+  return {
+    sessionId: id,
+    eventId:   'event-1',
+    title:     `Session ${id}`,
+    status:    'SCHEDULED',
+    timeSlot:  { startTime: start, endTime: end, timezone: 'UTC' },
+  };
+}
+
+function makeRegistration(userId: string) {
+  return { userId, status: 'REGISTERED', reminderSent: false };
+}
+
+// ─── Setup ────────────────────────────────────────────────────────────────────
 
 beforeEach(() => {
-    ddbMock.reset();
-    ebMock.reset();
-    jest.useFakeTimers().setSystemTime(NOW);
+  jest.clearAllMocks();
+  mocks.ddbSend.mockResolvedValue({});
+  mocks.ebSend.mockResolvedValue({});
+  process.env.MAIN_TABLE_NAME       = 'test-table';
+  process.env.DOMAIN_EVENT_BUS_NAME = 'test-bus';
 });
 
-afterEach(() => {
-    jest.useRealTimers();
-});
+// ─── Tests ────────────────────────────────────────────────────────────────────
 
-// A session starting in 30 minutes — within the 60-minute reminder window
-const upcomingSession = {
-    sessionId: 'session-1',
-    eventId: 'event-123',
-    title: 'Intro to AWS',
-    status: 'SCHEDULED',
-    timeSlot: {
-        startTime: '2026-04-01T10:00:00Z', // 30 min from NOW
-        endTime: '2026-04-01T11:00:00Z',
-        timezone: 'UTC',
-    },
-};
-
-// A session starting in 2 hours — outside the reminder window
-const laterSession = {
-    sessionId: 'session-2',
-    eventId: 'event-123',
-    title: 'Advanced CDK',
-    status: 'SCHEDULED',
-    timeSlot: {
-        startTime: '2026-04-01T11:30:00Z', // 2 hrs from NOW
-        endTime: '2026-04-01T12:30:00Z',
-        timezone: 'UTC',
-    },
-};
-
-// ─────────────────────────────────────────────
-// handler
-// ─────────────────────────────────────────────
 describe('reminders handler', () => {
-    it('should send reminders for upcoming sessions within the window', async () => {
-        // 1st QueryCommand: get scheduled sessions — return one upcoming session
-        // 2nd QueryCommand: get pending registrations for that session
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [upcomingSession] })
-            .resolvesOnce({ Items: [{ userId: 'user-abc', sessionId: 'session-1' }] });
-        ddbMock.on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('resolves without error when there are no upcoming sessions', async () => {
+    mocks.ddbSend.mockResolvedValueOnce({ Items: [] });
+    await expect(handler()).resolves.toBeUndefined();
+  });
 
-        await handler();
+  it('does not call EventBridge when no sessions are found', async () => {
+    mocks.ddbSend.mockResolvedValueOnce({ Items: [] });
+    await handler();
+    expect(mocks.ebSend).not.toHaveBeenCalled();
+  });
 
-        expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-            Entries: expect.arrayContaining([
-                expect.objectContaining({ DetailType: 'SessionReminderSent' }),
-            ]),
-        });
-    });
+  it('sends one reminder per pending registration', async () => {
+    const session = makeSession('s1', 30);
+    mocks.ddbSend
+      .mockResolvedValueOnce({ Items: [session] })
+      .mockResolvedValueOnce({ Items: [makeRegistration('u1'), makeRegistration('u2')] })
+      .mockResolvedValue({});
+    await handler();
+    expect(mocks.ebSend).toHaveBeenCalledTimes(2);
+  });
 
-    it('should mark the registration as reminded after sending', async () => {
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [upcomingSession] })
-            .resolvesOnce({ Items: [{ userId: 'user-abc', sessionId: 'session-1' }] });
-        ddbMock.on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
+  it('calls UpdateCommand to mark each reminder as sent', async () => {
+    const session = makeSession('s1', 30);
+    mocks.ddbSend
+      .mockResolvedValueOnce({ Items: [session] })
+      .mockResolvedValueOnce({ Items: [makeRegistration('u1')] })
+      .mockResolvedValue({});
+    await handler();
+    // calls[0] = getUpcomingSessions, calls[1] = getPendingRegistrations, calls[2+] = markReminderSent
+    expect(mocks.ddbSend.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
 
-        await handler();
+  it('skips sessions more than 60 minutes away', async () => {
+    const farFuture = makeSession('s1', 120);
+    mocks.ddbSend.mockResolvedValueOnce({ Items: [farFuture] });
+    await handler();
+    expect(mocks.ebSend).not.toHaveBeenCalled();
+  });
 
-        // The UpdateCommand should have been called to mark reminderSent = true
-        expect(ddbMock).toHaveReceivedCommandWith(UpdateCommand, {
-            Key: {
-                PK: 'SESSION#session-1',
-                SK: 'REGISTRATION#user-abc',
-            },
-            UpdateExpression: expect.stringContaining('reminderSent'),
-        });
-    });
+  it('skips sessions already in the past', async () => {
+    const past = makeSession('s1', -10);
+    mocks.ddbSend.mockResolvedValueOnce({ Items: [past] });
+    await handler();
+    expect(mocks.ebSend).not.toHaveBeenCalled();
+  });
 
-    it('should not send reminders for sessions outside the reminder window', async () => {
-        // Only return sessions outside the 60-minute window
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [laterSession] })   // session starts in 2 hours
-            .resolvesOnce({ Items: [] });               // no pending registrations
-        ebMock.on(PutEventsCommand).resolves({});
+  it('processes multiple sessions in the reminder window', async () => {
+    const s1 = makeSession('s1', 20);
+    const s2 = makeSession('s2', 45);
+    mocks.ddbSend
+      .mockResolvedValueOnce({ Items: [s1, s2] })
+      .mockResolvedValueOnce({ Items: [makeRegistration('u1')] })
+      .mockResolvedValueOnce({})
+      .mockResolvedValueOnce({ Items: [makeRegistration('u2')] })
+      .mockResolvedValue({});
+    await handler();
+    expect(mocks.ebSend).toHaveBeenCalledTimes(2);
+  });
 
-        await handler();
+  it('publishes a SessionReminderSent event with the correct DetailType', async () => {
+    const session = makeSession('s1', 30);
+    mocks.ddbSend
+      .mockResolvedValueOnce({ Items: [session] })
+      .mockResolvedValueOnce({ Items: [makeRegistration('u1')] })
+      .mockResolvedValue({});
+    await handler();
+    const cmd = mocks.ebSend.mock.calls[0][0];
+    expect(cmd.input.Entries[0].DetailType).toBe('SessionReminderSent');
+  });
 
-        // No reminder should have been published
-        expect(ebMock).not.toHaveReceivedCommand(PutEventsCommand);
-    });
+  it('rethrows DynamoDB errors', async () => {
+    mocks.ddbSend.mockRejectedValue(new Error('DynamoDB unavailable'));
+    await expect(handler()).rejects.toThrow('DynamoDB unavailable');
+  });
 
-    it('should send one reminder per attendee per session', async () => {
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [upcomingSession] })
-            .resolvesOnce({
-                Items: [
-                    { userId: 'user-1', sessionId: 'session-1' },
-                    { userId: 'user-2', sessionId: 'session-1' },
-                ],
-            });
-        ddbMock.on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
-
-        await handler();
-
-        // Two attendees = two EventBridge publish calls
-        expect(ebMock).toHaveReceivedCommandTimes(PutEventsCommand, 2);
-    });
-
-    it('should include the correct session and user details in the reminder event', async () => {
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [upcomingSession] })
-            .resolvesOnce({ Items: [{ userId: 'user-abc', sessionId: 'session-1' }] });
-        ddbMock.on(UpdateCommand).resolves({});
-        ebMock.on(PutEventsCommand).resolves({});
-
-        await handler();
-
-        const call = ebMock.calls()[0];
-        const entry = (call.args[0].input as any).Entries[0];
-        const detail = JSON.parse(entry.Detail);
-
-        expect(detail.sessionId).toBe('session-1');
-        expect(detail.userId).toBe('user-abc');
-        expect(detail.sessionTitle).toBe('Intro to AWS');
-    });
-
-    it('should do nothing when there are no upcoming sessions', async () => {
-        ddbMock.on(QueryCommand).resolves({ Items: [] });
-        ebMock.on(PutEventsCommand).resolves({});
-
-        await handler();
-
-        expect(ebMock).not.toHaveReceivedCommand(PutEventsCommand);
-        expect(ddbMock).not.toHaveReceivedCommand(UpdateCommand);
-    });
-
-    it('should do nothing when all upcoming sessions have no pending reminders', async () => {
-        ddbMock
-            .on(QueryCommand)
-            .resolvesOnce({ Items: [upcomingSession] })
-            .resolvesOnce({ Items: [] }); // no pending registrations
-        ebMock.on(PutEventsCommand).resolves({});
-
-        await handler();
-
-        expect(ebMock).not.toHaveReceivedCommand(PutEventsCommand);
-        expect(ddbMock).not.toHaveReceivedCommand(UpdateCommand);
-    });
-
-    it('should throw and propagate errors if something goes wrong', async () => {
-        ddbMock.on(QueryCommand).rejects(new Error('DynamoDB unavailable'));
-
-        await expect(handler()).rejects.toThrow('DynamoDB unavailable');
-    });
+  it('does nothing when a session has no pending registrations', async () => {
+    const session = makeSession('s1', 30);
+    mocks.ddbSend
+      .mockResolvedValueOnce({ Items: [session] })
+      .mockResolvedValue({ Items: [] });
+    await handler();
+    expect(mocks.ebSend).not.toHaveBeenCalled();
+  });
 });

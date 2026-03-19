@@ -46,7 +46,7 @@ function getUserId(event: APIGatewayProxyEvent): string | undefined {
 
 // Handler
 exports.handler = async (event: APIGatewayProxyEvent) => {
-  const origin = event.headers?.origin || event.headers?.Origin;
+  const origin = event.headers?.origin || event.headers?.Origin || '';
   const corsHeaders = getCorsHeaders(origin);
 
   if (event.httpMethod === "OPTIONS") {
@@ -615,17 +615,17 @@ async function _getAthenaResults(
   _executionId: string
 ): Promise<Record<string, unknown>[]> {
   // Note: athenaClient no longer in scope - function deprecated
-  const result = { ResultSet: { Rows: [] } };
+  const result: any = { ResultSet: { Rows: [] } };
 
   const rows      = result.ResultSet?.Rows ?? [];
   const headerRow = rows[0];
   if (!headerRow) return [];
 
-  const headers = (headerRow.Data ?? []).map((c) => c.VarCharValue ?? '');
+  const headers = (headerRow.Data ?? []).map((c: any) => c.VarCharValue ?? '');
 
-  return rows.slice(1).map((row) => {
+  return rows.slice(1).map((row: any) => {
     const record: Record<string, unknown> = {};
-    row.Data?.forEach((cell, i: number) => {
+    row.Data?.forEach((cell: any, i: number) => {
       // .at() avoids security/detect-object-injection on dynamic index
       const key = headers.at(i);
       if (key) Object.assign(record, { [key]: cell.VarCharValue ?? '' });

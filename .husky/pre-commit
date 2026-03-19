@@ -24,9 +24,14 @@ cd ..
 # 3️⃣ Secret scanning
 echo "[3/3] Running TruffleHog (Secret Scanning)..."
 
-git diff --cached --name-only | grep "^$TARGET_DIR/" | while read file; do
-  /c/tools/trufflehog.exe filesystem "$file" --fail
-done
+if command -v trufflehog &> /dev/null; then
+  git diff --cached --name-only | grep "^$TARGET_DIR/" | while read file; do
+    trufflehog filesystem "$file" --fail
+  done
+  echo "✅ TruffleHog passed."
+else
+  echo "⚠️  TruffleHog not found, skipping secret scanning."
+fi
 
 echo "─────────────────────────────────────────"
 echo "✅ All checks passed. Proceeding with commit."

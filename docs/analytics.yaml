@@ -1,0 +1,1573 @@
+openapi: 3.0.3
+info:
+  title: Virtual Events Platform – Analytics API
+  description: On-demand analytics report generation and retrieval for the Virtual Events Platform.
+  version: 1.1.0
+
+tags:
+  - name: Report Generator
+  - name: PDF Exporter
+    description: Generates formatted multi-page PDF reports from Athena query results
+  - name: Excel Exports
+  - name: Benchmarks
+  - name: Dashboard API
+    description: CRUD for custom dashboard configurations and widget management
+
+servers:
+  - url: https://{apiId}.execute-api.{region}.amazonaws.com/api/v1/analytics
+    description: AWS API Gateway
+    variables:
+      apiId:
+        default: your-api-id
+      region:
+        default: ap-southeast-1
+
+security:
+  - CognitoJWT: []
+
+paths:
+
+  # Reports
+
+  /reports:
+    post:
+      tags: [Report Generator]
+      summary: Generate a new report
+      description: Creates a new report request. Returns 202 immediately while processing runs asynchronously via Athena.
+      operationId: generateReport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GenerateReportRequest'
+            example:
+              reportType: ATTENDANCE
+              eventId: event-01JPHXYZ
+              periodStart: "2026-03-12T00:00:00Z"
+              periodEnd: "2026-03-12T01:00:00Z"
+              filters:
+                boothIds: ["booth-1", "booth-2"]
+      responses:
+        "202":
+          description: Report accepted and processing started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GenerateReportResponse'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /reports/{reportId}:
+    get:
+      tags: [Report Generator]
+      summary: Get report metadata
+      description: Returns the current status and metadata of a report. Only accessible by the user who requested it.
+      operationId: getReport
+      parameters:
+        - $ref: '#/components/parameters/reportId'
+      responses:
+        "200":
+          description: Report metadata retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReportMetadata'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /reports/{reportId}/download:
+    get:
+      tags: [Report Generator]
+      summary: Download a completed report
+      description: Returns a 1-hour pre-signed S3 URL to download the report JSON.
+      operationId: downloadReport
+      parameters:
+        - $ref: '#/components/parameters/reportId'
+      responses:
+        "200":
+          description: Pre-signed download URL generated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadReportResponse'
+        "400":
+          description: Report is not ready yet or output unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /events/{eventId}/reports:
+    get:
+      tags: [Report Generator]
+      summary: List reports for an event
+      description: Returns all reports requested by the authenticated user for a specific event.
+      operationId: listReports
+      parameters:
+        - $ref: '#/components/parameters/eventId'
+      responses:
+        "200":
+          description: List of reports retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListReportsResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  # PDF Exporter
+
+  /exports/pdf:
+    post:
+      tags: [PDF Exporter]
+      summary: Initiate a PDF export
+      description: >
+        Kicks off an asynchronous job that queries Athena for the requested
+        report type and renders a formatted multi-page PDF stored in the
+        Data Lake. Returns 202 immediately; poll
+        `GET /exports/pdf/{exportId}` for completion, then call
+        `GET /exports/pdf/{exportId}/download` for the pre-signed URL.
+        The `CUSTOM` report type is not supported for PDF exports.
+      operationId: initiatePdfExport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiatePdfExportRequest'
+            example:
+              reportType: ENGAGEMENT
+              eventId: event-01JPHXYZ
+              periodStart: "2026-03-12T00:00:00Z"
+              periodEnd: "2026-03-12T23:59:59Z"
+              title: "Engagement Report — Spring Summit 2026"
+              subtitle: "Spring Summit 2026"
+              filters:
+                sessionIds: ["session-1", "session-2"]
+      responses:
+        "202":
+          description: PDF export job accepted and processing started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InitiatePdfExportResponse'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /exports/pdf/{exportId}:
+    get:
+      tags: [PDF Exporter]
+      summary: Get PDF export status
+      description: >
+        Returns the current status and metadata of a PDF export job.
+        Only accessible by the user who initiated it. Poll this endpoint
+        until `status` is `COMPLETED` or `FAILED`.
+      operationId: getPdfExportStatus
+      parameters:
+        - $ref: '#/components/parameters/pdfExportId'
+      responses:
+        "200":
+          description: PDF export metadata retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PdfExportMetadata'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /exports/pdf/{exportId}/download:
+    get:
+      tags: [PDF Exporter]
+      summary: Download a completed PDF export
+      description: >
+        Returns a 1-hour pre-signed S3 URL to download the `.pdf` file.
+        The export must have `status: COMPLETED` before this endpoint can be called.
+      operationId: downloadPdfExport
+      parameters:
+        - $ref: '#/components/parameters/pdfExportId'
+      responses:
+        "200":
+          description: Pre-signed download URL generated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadPdfExportResponse'
+        "400":
+          description: Export is not ready yet or output is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /events/{eventId}/exports/pdf:
+    get:
+      tags: [PDF Exporter]
+      summary: List PDF exports for an event
+      description: >
+        Returns all PDF export jobs initiated by the authenticated user
+        for a specific event, ordered by most recent first.
+      operationId: listPdfExports
+      parameters:
+        - $ref: '#/components/parameters/eventId'
+      responses:
+        "200":
+          description: List of PDF export jobs retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListPdfExportsResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  # Excel Exports
+
+  /exports/excel:
+    post:
+      tags: [Excel Exports]
+      summary: Initiate an Excel export
+      description: >
+        Kicks off an asynchronous job that queries Athena for the requested
+        report type and serialises the result as a spec-compliant `.xlsx`
+        workbook stored in the Data Lake. Returns 202 immediately; poll
+        `GET /exports/excel/{exportId}` for completion, then call
+        `GET /exports/excel/{exportId}/download` for the pre-signed URL.
+        The `CUSTOM` report type is not supported for Excel exports.
+      operationId: initiateExcelExport
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InitiateExcelExportRequest'
+            example:
+              reportType: LEADS
+              eventId: event-01JPHXYZ
+              periodStart: "2026-03-12T00:00:00Z"
+              periodEnd: "2026-03-12T23:59:59Z"
+              sheetName: "Leads Report"
+              columns: ["booth_id", "unique_visitors", "leads_captured", "visits"]
+              filters:
+                boothIds: ["booth-1", "booth-2"]
+      responses:
+        "202":
+          description: Export job accepted and processing started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InitiateExcelExportResponse'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /exports/excel/{exportId}:
+    get:
+      tags: [Excel Exports]
+      summary: Get Excel export status
+      description: >
+        Returns the current status and metadata of an Excel export job.
+        Only accessible by the user who initiated it. Poll this endpoint
+        until `status` is `COMPLETED` or `FAILED`.
+      operationId: getExcelExportStatus
+      parameters:
+        - $ref: '#/components/parameters/exportId'
+      responses:
+        "200":
+          description: Export metadata retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExcelExportMetadata'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /exports/excel/{exportId}/download:
+    get:
+      tags: [Excel Exports]
+      summary: Download a completed Excel export
+      description: >
+        Returns a 1-hour pre-signed S3 URL to download the `.xlsx` workbook.
+        The export must have `status: COMPLETED` before this endpoint can be called.
+      operationId: downloadExcelExport
+      parameters:
+        - $ref: '#/components/parameters/exportId'
+      responses:
+        "200":
+          description: Pre-signed download URL generated successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DownloadExcelExportResponse'
+        "400":
+          description: Export is not ready yet or output is unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /events/{eventId}/exports/excel:
+    get:
+      tags: [Excel Exports]
+      summary: List Excel exports for an event
+      description: >
+        Returns all Excel export jobs initiated by the authenticated user
+        for a specific event, ordered by most recent first.
+      operationId: listExcelExports
+      parameters:
+        - $ref: '#/components/parameters/eventId'
+      responses:
+        "200":
+          description: List of Excel export jobs retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListExcelExportsResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  # Dashboard API
+
+  /dashboards/{dashboardId}:
+    get:
+      tags: [Dashboard API]
+      summary: Get a dashboard
+      description: Returns a dashboard configuration and its panels for display. Only accessible by the owner.
+      operationId: getDashboard
+      parameters:
+        - $ref: '#/components/parameters/dashboardId'
+      responses:
+        "200":
+          description: Dashboard retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardDetail'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /events/{eventId}/dashboards:
+    get:
+      tags: [Dashboard API]
+      summary: List dashboards for an event
+      description: Returns all dashboard configurations owned by the authenticated user for a specific event.
+      operationId: listDashboards
+      parameters:
+        - $ref: '#/components/parameters/eventId'
+      responses:
+        "200":
+          description: Dashboard list retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListDashboardsResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+    # Benchmarks
+
+  /benchmarks/calculate:
+    post:
+      tags: [Benchmarks]
+      summary: Calculate benchmarks for an event
+      description: >
+        Kicks off an asynchronous benchmark calculation that runs a single
+        Athena aggregation query, derives up to 14 industry KPIs, and
+        compares each against pre-seeded industry benchmark bands stored in
+        DynamoDB. Optionally includes a historical delta against the
+        organiser's own previous events. Returns 202 immediately; poll
+        `GET /benchmarks/{calculationId}` for the result.
+      operationId: calculateBenchmarks
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CalculateBenchmarksRequest'
+            example:
+              eventId: event-01JPHXYZ
+              periodStart: "2026-03-12T00:00:00Z"
+              periodEnd: "2026-03-12T23:59:59Z"
+              metrics:
+                - REGISTRATION_TO_ATTENDANCE_RATE
+                - ENGAGEMENT_SCORE
+                - NET_PROMOTER_SCORE
+              includeHistoricalComparison: true
+      responses:
+        "202":
+          description: Benchmark calculation accepted and processing started
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CalculateBenchmarksResponse'
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /benchmarks/{calculationId}:
+    get:
+      tags: [Benchmarks]
+      summary: Get benchmark calculation result
+      description: >
+        Returns the status and full result of a benchmark calculation.
+        Only accessible by the user who initiated it. When `status` is
+        `COMPLETED`, the response includes per-metric results with
+        percentile banding, industry comparisons, historical deltas, and
+        an overall composite score (0–100).
+      operationId: getBenchmarkCalculation
+      parameters:
+        - $ref: '#/components/parameters/calculationId'
+      responses:
+        "200":
+          description: Benchmark calculation retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BenchmarkCalculationDetail'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+
+  /events/{eventId}/benchmarks:
+    get:
+      tags: [Benchmarks]
+      summary: List benchmark calculations for an event
+      description: >
+        Returns all benchmark calculations initiated by the authenticated
+        user for a specific event, ordered by most recent first.
+      operationId: listBenchmarkCalculations
+      parameters:
+        - $ref: '#/components/parameters/eventId'
+      responses:
+        "200":
+          description: List of benchmark calculations retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListBenchmarkCalculationsResponse'
+        "401":
+          $ref: '#/components/responses/Unauthorized'
+
+  /benchmarks/industry-standards:
+    get:
+      tags: [Benchmarks]
+      summary: Get industry benchmark bands
+      description: >
+        Returns the full set of pre-seeded industry benchmark bands used
+        when computing percentile banding for each metric. Bands are
+        expressed as p25 / p50 / p75 / p90 thresholds. No authentication
+        is required to read these public reference values.
+      operationId: getIndustryStandards
+      security: []
+      responses:
+        "200":
+          description: Industry benchmark bands retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IndustryStandardsResponse'
+
+components:
+
+  securitySchemes:
+    CognitoJWT:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    reportId:
+      name: reportId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: 01JPHXYZ123ABC
+
+    eventId:
+      name: eventId
+      in: path
+      required: true
+      schema:
+        type: string
+      example: event-01JPHXYZ
+
+    exportId:
+      name: exportId
+      in: path
+      required: true
+      description: ULID of the Excel export job
+      schema:
+        type: string
+      example: 01JPHXYZ456DEF
+
+    pdfExportId:
+      name: exportId
+      in: path
+      required: true
+      description: ULID of the PDF export job
+      schema:
+        type: string
+      example: 01JPHXYZ456PDF
+
+    calculationId:
+      name: calculationId
+      in: path
+      required: true
+      description: ULID of the benchmark calculation job
+      schema:
+        type: string
+      example: 01JPHXYZ789GHI
+
+    dashboardId:
+      name: dashboardId
+      in: path
+      required: true
+      description: ULID of the dashboard
+      schema:
+        type: string
+      example: 01JPHXYZ111DSH
+
+
+
+  schemas:
+
+    # Reports
+
+    GenerateReportRequest:
+      type: object
+      required: [reportType, eventId, periodStart, periodEnd]
+      properties:
+        reportType:
+          $ref: '#/components/schemas/ReportType'
+        eventId:
+          type: string
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+        parameters:
+          type: object
+          additionalProperties: true
+        filters:
+          type: object
+          properties:
+            boothIds:
+              type: array
+              items:
+                type: string
+
+    GenerateReportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reportId:
+              type: string
+            status:
+              $ref: '#/components/schemas/ReportStatus'
+            requestedAt:
+              type: string
+              format: date-time
+
+    ReportMetadata:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reportId:
+              type: string
+            eventId:
+              type: string
+            requestedBy:
+              type: string
+            reportType:
+              $ref: '#/components/schemas/ReportType'
+            status:
+              $ref: '#/components/schemas/ReportStatus'
+            requestedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+            s3Location:
+              type: string
+            summary:
+              type: object
+              additionalProperties: true
+
+    DownloadReportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reportId:
+              type: string
+            downloadUrl:
+              type: string
+              format: uri
+            expiresIn:
+              type: integer
+
+    ListReportsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            reports:
+              type: array
+              items:
+                $ref: '#/components/schemas/ReportMetadata'
+            total:
+              type: integer
+
+    # PDF Exports
+
+    InitiatePdfExportRequest:
+      type: object
+      required: [reportType, eventId, periodStart, periodEnd]
+      properties:
+        reportType:
+          $ref: '#/components/schemas/PdfReportType'
+        eventId:
+          type: string
+          description: ID of the event to export data for
+        periodStart:
+          type: string
+          format: date-time
+          description: Inclusive start of the time window (UTC ISO-8601)
+        periodEnd:
+          type: string
+          format: date-time
+          description: Exclusive end of the time window (UTC ISO-8601)
+        title:
+          type: string
+          maxLength: 120
+          description: >
+            Display title shown on the PDF cover page.
+            Defaults to the reportType value when omitted.
+          example: "Engagement Report — Spring Summit 2026"
+        subtitle:
+          type: string
+          maxLength: 120
+          description: >
+            Subtitle shown below the title on the cover page,
+            typically the event name.
+          example: "Spring Summit 2026"
+        filters:
+          $ref: '#/components/schemas/ExportFilters'
+
+    InitiatePdfExportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exportId:
+              type: string
+              description: ULID of the created PDF export job
+            status:
+              $ref: '#/components/schemas/JobStatus'
+            requestedAt:
+              type: string
+              format: date-time
+
+    PdfExportMetadata:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exportId:
+              type: string
+            eventId:
+              type: string
+            requestedBy:
+              type: string
+              description: Cognito sub of the requesting user
+            reportType:
+              $ref: '#/components/schemas/PdfReportType'
+            title:
+              type: string
+            subtitle:
+              type: string
+              nullable: true
+            filters:
+              $ref: '#/components/schemas/ExportFilters'
+            status:
+              $ref: '#/components/schemas/JobStatus'
+            rowCount:
+              type: integer
+              description: Number of data rows rendered in the PDF (available once COMPLETED)
+            s3Location:
+              type: string
+              description: S3 URI of the .pdf file (available once COMPLETED)
+            requestedAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    DownloadPdfExportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exportId:
+              type: string
+            downloadUrl:
+              type: string
+              format: uri
+              description: Pre-signed S3 URL valid for 1 hour
+            expiresIn:
+              type: integer
+              description: Seconds until the URL expires
+              example: 3600
+
+    ListPdfExportsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exports:
+              type: array
+              items:
+                $ref: '#/components/schemas/PdfExportMetadata'
+            total:
+              type: integer
+
+    # Excel Exports
+
+    InitiateExcelExportRequest:
+      type: object
+      required: [reportType, eventId, periodStart, periodEnd]
+      properties:
+        reportType:
+          $ref: '#/components/schemas/ExcelReportType'
+        eventId:
+          type: string
+          description: ID of the event to export data for
+        periodStart:
+          type: string
+          format: date-time
+          description: Inclusive start of the time window (UTC ISO-8601)
+        periodEnd:
+          type: string
+          format: date-time
+          description: Exclusive end of the time window (UTC ISO-8601)
+        columns:
+          type: array
+          description: >
+            Optional subset of column names to include in the workbook.
+            When omitted, all columns returned by the Athena query are exported.
+          items:
+            type: string
+          example: ["booth_id", "unique_visitors", "leads_captured"]
+        sheetName:
+          type: string
+          maxLength: 31
+          description: >
+            Name of the worksheet inside the workbook. Defaults to the
+            reportType value. Must be 31 characters or fewer (Excel limit).
+          example: "Leads Report"
+        filters:
+          $ref: '#/components/schemas/ExportFilters'
+
+    InitiateExcelExportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exportId:
+              type: string
+              description: ULID of the created export job
+            status:
+              $ref: '#/components/schemas/JobStatus'
+            requestedAt:
+              type: string
+              format: date-time
+
+    ExcelExportMetadata:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exportId:
+              type: string
+            eventId:
+              type: string
+            requestedBy:
+              type: string
+              description: Cognito sub of the requesting user
+            reportType:
+              $ref: '#/components/schemas/ExcelReportType'
+            sheetName:
+              type: string
+            columns:
+              type: array
+              items:
+                type: string
+              nullable: true
+              description: Column projection applied, or null if all columns were exported
+            filters:
+              $ref: '#/components/schemas/ExportFilters'
+            status:
+              $ref: '#/components/schemas/JobStatus'
+            rowCount:
+              type: integer
+              description: Number of data rows in the workbook (available once COMPLETED)
+            s3Location:
+              type: string
+              description: S3 URI of the .xlsx file (available once COMPLETED)
+            requestedAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    DownloadExcelExportResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exportId:
+              type: string
+            downloadUrl:
+              type: string
+              format: uri
+              description: Pre-signed S3 URL valid for 1 hour
+            expiresIn:
+              type: integer
+              description: Seconds until the URL expires
+              example: 3600
+
+    ListExcelExportsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            exports:
+              type: array
+              items:
+                $ref: '#/components/schemas/ExcelExportMetadata'
+            total:
+              type: integer
+
+    # Benchmarks
+
+    CalculateBenchmarksRequest:
+      type: object
+      required: [eventId, periodStart, periodEnd]
+      properties:
+        eventId:
+          type: string
+          description: ID of the event to benchmark
+        periodStart:
+          type: string
+          format: date-time
+          description: Inclusive start of the measurement window (UTC ISO-8601)
+        periodEnd:
+          type: string
+          format: date-time
+          description: Exclusive end of the measurement window (UTC ISO-8601)
+        metrics:
+          type: array
+          description: >
+            Subset of metrics to compute. All 14 metrics are computed when omitted.
+          items:
+            $ref: '#/components/schemas/BenchmarkMetric'
+        includeHistoricalComparison:
+          type: boolean
+          default: true
+          description: >
+            When true, each metric result includes a `historicalDelta` showing
+            the change versus the organiser's rolling 10-event average.
+
+    CalculateBenchmarksResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            calculationId:
+              type: string
+              description: ULID of the created calculation job
+            status:
+              $ref: '#/components/schemas/JobStatus'
+            requestedAt:
+              type: string
+              format: date-time
+            metricsRequested:
+              type: array
+              items:
+                $ref: '#/components/schemas/BenchmarkMetric'
+
+    BenchmarkCalculationDetail:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            calculationId:
+              type: string
+            eventId:
+              type: string
+            requestedBy:
+              type: string
+            periodStart:
+              type: string
+              format: date-time
+            periodEnd:
+              type: string
+              format: date-time
+            metricsRequested:
+              type: array
+              items:
+                $ref: '#/components/schemas/BenchmarkMetric'
+            includeHistoricalComparison:
+              type: boolean
+            status:
+              $ref: '#/components/schemas/JobStatus'
+            compositeScore:
+              type: integer
+              minimum: 0
+              maximum: 100
+              nullable: true
+              description: >
+                Weighted composite score (0–100) across all metrics that have
+                a percentile band. Available once status is COMPLETED.
+            results:
+              type: array
+              nullable: true
+              description: Per-metric results. Available once status is COMPLETED.
+              items:
+                $ref: '#/components/schemas/BenchmarkMetricResult'
+            summary:
+              nullable: true
+              allOf:
+                - $ref: '#/components/schemas/BenchmarkSummary'
+            requestedAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+            completedAt:
+              type: string
+              format: date-time
+              nullable: true
+
+    BenchmarkMetricResult:
+      type: object
+      properties:
+        metric:
+          $ref: '#/components/schemas/BenchmarkMetric'
+        value:
+          type: number
+          nullable: true
+          description: Computed value for this metric, or null if data was insufficient
+        unit:
+          $ref: '#/components/schemas/BenchmarkUnit'
+        percentileBand:
+          $ref: '#/components/schemas/PercentileBand'
+        industryBenchmarks:
+          nullable: true
+          description: >
+            The p25/p50/p75/p90 thresholds from the seeded industry band.
+            Null if no band exists for this metric.
+          allOf:
+            - $ref: '#/components/schemas/BenchmarkThresholds'
+        historicalDelta:
+          type: number
+          nullable: true
+          description: >
+            Difference between this event's value and the organiser's
+            rolling 10-event average. Null when no history exists or
+            `includeHistoricalComparison` was false.
+
+    BenchmarkSummary:
+      type: object
+      properties:
+        totalMetrics:
+          type: integer
+          description: Total number of metrics computed
+        metricsAboveMedian:
+          type: integer
+          description: Number of metrics at or above p50
+        metricsNeedingImprovement:
+          type: integer
+          description: Number of metrics below p50
+        topStrengths:
+          type: array
+          description: Up to 3 metrics ranked at p75 or above
+          items:
+            $ref: '#/components/schemas/BenchmarkMetric'
+        areasForImprovement:
+          type: array
+          description: Up to 3 metrics ranked below p25
+          items:
+            $ref: '#/components/schemas/BenchmarkMetric'
+
+    BenchmarkBand:
+      type: object
+      properties:
+        metric:
+          $ref: '#/components/schemas/BenchmarkMetric'
+        label:
+          type: string
+          description: Human-readable name for the metric
+        unit:
+          $ref: '#/components/schemas/BenchmarkUnit'
+        p25:
+          type: number
+          description: Bottom of the "needs improvement" band
+        p50:
+          type: number
+          description: Industry median
+        p75:
+          type: number
+          description: Top of the "good" band
+        p90:
+          type: number
+          description: Excellent performer threshold
+        source:
+          type: string
+          description: Data source or methodology note
+        updatedAt:
+          type: string
+          format: date-time
+
+    BenchmarkThresholds:
+      type: object
+      properties:
+        p25:
+          type: number
+        p50:
+          type: number
+        p75:
+          type: number
+        p90:
+          type: number
+
+    IndustryStandardsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            bands:
+              type: array
+              items:
+                $ref: '#/components/schemas/BenchmarkBand'
+            total:
+              type: integer
+
+    ListBenchmarkCalculationsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            calculations:
+              type: array
+              items:
+                $ref: '#/components/schemas/BenchmarkCalculationDetail'
+            total:
+              type: integer
+
+    # Dashboard API
+
+    PanelRecord:
+      type: object
+      properties:
+        panelId:
+          type: string
+        label:
+          type: string
+        reportType:
+          $ref: '#/components/schemas/ReportType'
+        periodStart:
+          type: string
+          format: date-time
+        periodEnd:
+          type: string
+          format: date-time
+        filters:
+          $ref: '#/components/schemas/ExportFilters'
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    DashboardDetail:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            dashboardId:
+              type: string
+            eventId:
+              type: string
+            ownedBy:
+              type: string
+            name:
+              type: string
+            description:
+              type: string
+              nullable: true
+            isDefault:
+              type: boolean
+            panels:
+              type: array
+              items:
+                $ref: '#/components/schemas/PanelRecord'
+            panelCount:
+              type: integer
+            createdAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+
+    DashboardSummary:
+      type: object
+      properties:
+        dashboardId:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+          nullable: true
+        isDefault:
+          type: boolean
+        panels:
+          type: array
+          items:
+            $ref: '#/components/schemas/PanelRecord'
+        panelCount:
+          type: integer
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    ListDashboardsResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        data:
+          type: object
+          properties:
+            dashboards:
+              type: array
+              items:
+                $ref: '#/components/schemas/DashboardSummary'
+            total:
+              type: integer
+
+        # Shared
+
+    ErrorResponse:
+      type: object
+      properties:
+        success:
+          type: boolean
+        error:
+          type: string
+        details:
+          type: array
+          items:
+            type: object
+
+    ReportType:
+      type: string
+      enum:
+        - ATTENDANCE
+        - REVENUE
+        - ENGAGEMENT
+        - LEADS
+        - EXHIBITOR_ROI
+        - SESSION_FEEDBACK
+        - NETWORKING
+        - CUSTOM
+
+    ExcelReportType:
+      type: string
+      description: >
+        Report types supported for Excel export. Identical to `ReportType`
+        except `CUSTOM` is excluded (arbitrary SQL is not supported for
+        structured workbook generation).
+      enum:
+        - ATTENDANCE
+        - REVENUE
+        - ENGAGEMENT
+        - LEADS
+        - EXHIBITOR_ROI
+        - SESSION_FEEDBACK
+        - NETWORKING
+
+    PdfReportType:
+      type: string
+      description: >
+        Report types supported for PDF export. Identical to `ReportType`
+        except `CUSTOM` is excluded (arbitrary SQL is not supported for
+        structured PDF rendering).
+      enum:
+        - ATTENDANCE
+        - REVENUE
+        - ENGAGEMENT
+        - LEADS
+        - EXHIBITOR_ROI
+        - SESSION_FEEDBACK
+        - NETWORKING
+
+    ReportStatus:
+      type: string
+      enum:
+        - PENDING
+        - PROCESSING
+        - COMPLETED
+        - FAILED
+
+    JobStatus:
+      type: string
+      description: Lifecycle status shared by export and benchmark calculation jobs
+      enum:
+        - PENDING
+        - PROCESSING
+        - COMPLETED
+        - FAILED
+
+    BenchmarkMetric:
+      type: string
+      description: KPI identifier used in benchmark calculations
+      enum:
+        - REGISTRATION_TO_ATTENDANCE_RATE
+        - SESSION_ATTENDANCE_RATE
+        - AVERAGE_SESSION_DWELL_TIME_MINUTES
+        - BOOTH_VISIT_RATE
+        - LEAD_CAPTURE_RATE
+        - ENGAGEMENT_SCORE
+        - NET_PROMOTER_SCORE
+        - CHAT_MESSAGES_PER_ATTENDEE
+        - POLL_PARTICIPATION_RATE
+        - QA_PARTICIPATION_RATE
+        - NETWORKING_CONNECTIONS_PER_ATTENDEE
+        - MEETING_CONVERSION_RATE
+        - REVENUE_PER_ATTENDEE
+        - REFUND_RATE
+
+    BenchmarkUnit:
+      type: string
+      description: Unit of measurement for a benchmark metric value
+      enum:
+        - PERCENTAGE
+        - MINUTES
+        - COUNT
+        - CURRENCY
+        - SCORE
+
+    PercentileBand:
+      type: string
+      nullable: true
+      description: >
+        Which industry percentile band this metric's value falls into.
+        Null when the value is null or no industry band exists for the metric.
+      enum:
+        - BELOW_P25
+        - P25_P50
+        - P50_P75
+        - P75_P90
+        - ABOVE_P90
+
+    ExportFilters:
+      type: object
+      properties:
+        boothIds:
+          type: array
+          items:
+            type: string
+          description: Restrict results to these booth IDs
+        sessionIds:
+          type: array
+          items:
+            type: string
+          description: Restrict results to these session IDs
+        userIds:
+          type: array
+          items:
+            type: string
+          description: Restrict results to these user IDs
+
+    TimeSeries:
+      type: array
+      items:
+        type: object
+        properties:
+          timestamp:
+            type: string
+            format: date-time
+          value:
+            type: number
+
+    Money:
+      type: object
+      properties:
+        amount:
+          type: number
+        currency:
+          type: string
+
+    FunnelMetrics:
+      type: object
+      properties:
+        impressions:
+          type: number
+        visits:
+          type: number
+        engagements:
+          type: number
+        leads:
+          type: number
+        conversions:
+          type: number
+
+    RegistrationMetrics:
+      type: object
+      properties:
+        totalRegistrations:
+          type: number
+        ticketsSold:
+          type: object
+          additionalProperties:
+            type: number
+        registrationsByDay:
+          $ref: '#/components/schemas/TimeSeries'
+        conversionRate:
+          type: number
+        attendanceByDay:
+          $ref: '#/components/schemas/TimeSeries'
+        attendanceByHour:
+          $ref: '#/components/schemas/TimeSeries'
+        checkInRate:
+          type: number
+        abandonmentRate:
+          type: number
+
+    AttendanceMetrics:
+      type: object
+      properties:
+        peakConcurrent:
+          type: number
+        totalUniqueAttendees:
+          type: number
+        avgSessionDuration:
+          type: number
+        totalPollVotes:
+          type: number
+        avgBoothVisitDuration:
+          type: number
+        networkingMeetings:
+          type: number
+        contentDownloads:
+          type: number
+        checkInRate:
+          type: number
+
+    EngagementMetrics:
+      type: object
+      properties:
+        totalChatMessages:
+          type: number
+        totalQuestionsAsked:
+          type: number
+        totalPollVotes:
+          type: number
+        avgBoothVisitDuration:
+          type: number
+        networkingMeetings:
+          type: number
+        contentDownloads:
+          type: number
+
+    RevenueMetrics:
+      type: object
+      properties:
+        grossRevenue:
+          $ref: '#/components/schemas/Money'
+        netRevenue:
+          $ref: '#/components/schemas/Money'
+        refunds:
+          $ref: '#/components/schemas/Money'
+        revenueByTicketType:
+          type: object
+          additionalProperties:
+            $ref: '#/components/schemas/Money'
+        revenueByDay:
+          $ref: '#/components/schemas/TimeSeries'
+
+    VisitMetrics:
+      type: object
+      properties:
+        totalVisits:
+          type: number
+        uniqueVisitors:
+          type: number
+        avgDuration:
+          type: number
+        visitsByHour:
+          $ref: '#/components/schemas/TimeSeries'
+        bounceRate:
+          type: number
+
+    LeadMetrics:
+      type: object
+      properties:
+        totalLeads:
+          type: number
+        qualifiedLeads:
+          type: number
+        avgLeadScore:
+          type: number
+        leadsBySource:
+          type: object
+          additionalProperties:
+            type: number
+        conversionFunnel:
+          $ref: '#/components/schemas/FunnelMetrics'
+
+  responses:
+    BadRequest:
+      description: Invalid request body or parameters
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    Unauthorized:
+      description: Missing or invalid JWT token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    Forbidden:
+      description: Authenticated user does not own this resource
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'

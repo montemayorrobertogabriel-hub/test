@@ -1,28 +1,29 @@
 // lib/stacks/analytics-stack.ts
-import * as cdk from 'aws-cdk-lib';
-import * as kinesis from 'aws-cdk-lib/aws-kinesis';
-import * as firehose from 'aws-cdk-lib/aws-kinesisfirehose';
-import * as s3 from 'aws-cdk-lib/aws-s3';
-import * as glue from 'aws-cdk-lib/aws-glue';
-import * as athena from 'aws-cdk-lib/aws-athena';
-import * as lambda from 'aws-cdk-lib/aws-lambda';
-import * as lambdaNodejs from 'aws-cdk-lib/aws-lambda-nodejs';
-import * as lambdaEventSources from 'aws-cdk-lib/aws-lambda-event-sources';
-import * as iam from 'aws-cdk-lib/aws-iam';
-import * as events from 'aws-cdk-lib/aws-events';
-import * as targets from 'aws-cdk-lib/aws-events-targets';
-import * as kms from 'aws-cdk-lib/aws-kms';
-import * as ssm from 'aws-cdk-lib/aws-ssm';
-import * as logs from 'aws-cdk-lib/aws-logs';
-import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
-import { Construct } from 'constructs';
-import * as path from 'path';
+import * as cdk from "aws-cdk-lib";
+import * as kinesis from "aws-cdk-lib/aws-kinesis";
+import * as firehose from "aws-cdk-lib/aws-kinesisfirehose";
+import * as s3 from "aws-cdk-lib/aws-s3";
+import * as glue from "aws-cdk-lib/aws-glue";
+import * as athena from "aws-cdk-lib/aws-athena";
+import * as lambda from "aws-cdk-lib/aws-lambda";
+import * as lambdaNodejs from "aws-cdk-lib/aws-lambda-nodejs";
+import * as lambdaEventSources from "aws-cdk-lib/aws-lambda-event-sources";
+import * as iam from "aws-cdk-lib/aws-iam";
+import * as events from "aws-cdk-lib/aws-events";
+import * as targets from "aws-cdk-lib/aws-events-targets";
+import * as kms from "aws-cdk-lib/aws-kms";
+import * as ssm from "aws-cdk-lib/aws-ssm";
+import * as logs from "aws-cdk-lib/aws-logs";
+import * as dynamodb from "aws-cdk-lib/aws-dynamodb";
+import * as sqs from "aws-cdk-lib/aws-sqs";
+import { Construct } from "constructs";
+import * as path from "path";
 
 export interface AnalyticsStackProps extends cdk.StackProps {
-  environment: 'development' | 'staging' | 'production';
+  environment: "development" | "staging" | "production";
   encryptionKey: kms.IKey;
   domainEventBus: events.IEventBus;
-  mainTable: dynamodb.ITable; // ← moved inside interface (was outside before)
+  mainTable: dynamodb.ITable;
 }
 
 export class AnalyticsStack extends cdk.Stack {
@@ -32,19 +33,22 @@ export class AnalyticsStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: AnalyticsStackProps) {
     super(scope, id, props);
 
-    // ==========================================
+    // COST-ALLOCATION TAGS
+    cdk.Tags.of(this).add("Project", "VEM");
+    cdk.Tags.of(this).add("Environment", props.environment);
+    cdk.Tags.of(this).add("Owner", "platform-team");
+
     // DATA LAKE S3 BUCKET
-    // ==========================================
-    this.dataLakeBucket = new s3.Bucket(this, 'DataLakeBucket', {
-      bucketName: `vem-${props.environment}-data-lake-${this.account}`,
+    this.dataLakeBucket = new s3.Bucket(this, "DataLakeBucket", {
+      bucketName: `vem-s3-data-lake-${props.environment}-${this.account}`,
       encryption: s3.BucketEncryption.KMS,
       encryptionKey: props.encryptionKey,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       versioned: false,
       lifecycleRules: [
         {
-          id: 'TransitionToIA',
-          prefix: 'raw/',
+          id: "TransitionToIA",
+          prefix: "raw/",
           transitions: [
             {
               storageClass: s3.StorageClass.INFREQUENT_ACCESS,
@@ -57,17 +61,17 @@ export class AnalyticsStack extends cdk.Stack {
           ],
         },
         {
-          id: 'ProcessedRetention',
-          prefix: 'processed/',
+          id: "ProcessedRetention",
+          prefix: "processed/",
           expiration: cdk.Duration.days(730), // 2 years
         },
       ],
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
 
-    // Athena query results bucket
-    const athenaResultsBucket = new s3.Bucket(this, 'AthenaResultsBucket', {
-      bucketName: `vem-${props.environment}-athena-results-${this.account}`,
+    // ATHENA RESULTS BUCKET
+    const athenaResultsBucket = new s3.Bucket(this, "AthenaResultsBucket", {
+      bucketName: `vem-s3-athena-results-${props.environment}-${this.account}`,
       encryption: s3.BucketEncryption.KMS,
       encryptionKey: props.encryptionKey,
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
@@ -80,177 +84,187 @@ export class AnalyticsStack extends cdk.Stack {
       autoDeleteObjects: true,
     });
 
-    // ==========================================
     // KINESIS DATA STREAM
-    // ==========================================
-    this.analyticsStream = new kinesis.Stream(this, 'AnalyticsStream', {
-      streamName: `vem-${props.environment}-analytics`,
-      shardCount: props.environment === 'production' ? 4 : 1,
+    this.analyticsStream = new kinesis.Stream(this, "AnalyticsStream", {
+      streamName: `vem-analytics-stream-${props.environment}`,
       retentionPeriod: cdk.Duration.days(7),
       encryption: kinesis.StreamEncryption.KMS,
       encryptionKey: props.encryptionKey,
       streamMode: kinesis.StreamMode.ON_DEMAND,
     });
 
-    // ==========================================
-    // KINESIS FIREHOSE TO S3
-    // ==========================================
-    const firehoseRole = new iam.Role(this, 'FirehoseRole', {
-      assumedBy: new iam.ServicePrincipal('firehose.amazonaws.com'),
+    // KINESIS FIREHOSE ROLE
+    const firehoseRole = new iam.Role(this, "FirehoseRole", {
+      roleName: `vem-role-firehose-${props.environment}`,
+      assumedBy: new iam.ServicePrincipal("firehose.amazonaws.com"),
     });
 
     this.dataLakeBucket.grantReadWrite(firehoseRole);
     this.analyticsStream.grantRead(firehoseRole);
     props.encryptionKey.grantEncryptDecrypt(firehoseRole);
 
-    const firehoseLogGroup = new logs.LogGroup(this, 'FirehoseLogGroup', {
-      logGroupName: `/vem/${props.environment}/firehose`,
+    // FIREHOSE LOG GROUP
+    const firehoseLogGroup = new logs.LogGroup(this, "FirehoseLogGroup", {
+      logGroupName: `/vem/logs/firehose-${props.environment}`,
       retention: logs.RetentionDays.ONE_MONTH,
       removalPolicy: cdk.RemovalPolicy.DESTROY,
     });
 
-    const firehoseLogStream = new logs.LogStream(this, 'FirehoseLogStream', {
+    const firehoseLogStream = new logs.LogStream(this, "FirehoseLogStream", {
       logGroup: firehoseLogGroup,
-      logStreamName: 'delivery',
+      logStreamName: "delivery",
     });
 
-    const deliveryStream = new firehose.CfnDeliveryStream(this, 'AnalyticsDeliveryStream', {
-      deliveryStreamName: `vem-${props.environment}-analytics-delivery`,
-      deliveryStreamType: 'KinesisStreamAsSource',
-      kinesisStreamSourceConfiguration: {
-        kinesisStreamArn: this.analyticsStream.streamArn,
-        roleArn: firehoseRole.roleArn,
-      },
-      extendedS3DestinationConfiguration: {
-        bucketArn: this.dataLakeBucket.bucketArn,
-        roleArn: firehoseRole.roleArn,
-        prefix:
-          'raw/events/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/',
-        errorOutputPrefix:
-          'errors/!{firehose:error-output-type}/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/',
-        bufferingHints: {
-          sizeInMBs: 128,
-          intervalInSeconds: 300,
+    // KINESIS FIREHOSE TO S3
+    const _deliveryStream = new firehose.CfnDeliveryStream(
+      this,
+      "AnalyticsDeliveryStream",
+      {
+        deliveryStreamName: `vem-firehose-analytics-${props.environment}`,
+        deliveryStreamType: "KinesisStreamAsSource",
+        kinesisStreamSourceConfiguration: {
+          kinesisStreamArn: this.analyticsStream.streamArn,
+          roleArn: firehoseRole.roleArn,
         },
-        compressionFormat: 'GZIP',
-        cloudWatchLoggingOptions: {
-          enabled: true,
-          logGroupName: firehoseLogGroup.logGroupName,
-          logStreamName: firehoseLogStream.logStreamName,
-        },
-        dataFormatConversionConfiguration: {
-          enabled: true,
-          inputFormatConfiguration: {
-            deserializer: {
-              openXJsonSerDe: {},
-            },
+        extendedS3DestinationConfiguration: {
+          bucketArn: this.dataLakeBucket.bucketArn,
+          roleArn: firehoseRole.roleArn,
+          prefix:
+            "raw/events/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/",
+          errorOutputPrefix:
+            "errors/!{firehose:error-output-type}/year=!{timestamp:yyyy}/month=!{timestamp:MM}/day=!{timestamp:dd}/",
+          bufferingHints: {
+            sizeInMBs: 128,
+            intervalInSeconds: 300,
           },
-          outputFormatConfiguration: {
-            serializer: {
-              parquetSerDe: {
-                compression: 'SNAPPY',
+          compressionFormat: "GZIP",
+          cloudWatchLoggingOptions: {
+            enabled: true,
+            logGroupName: firehoseLogGroup.logGroupName,
+            logStreamName: firehoseLogStream.logStreamName,
+          },
+          dataFormatConversionConfiguration: {
+            enabled: true,
+            inputFormatConfiguration: {
+              deserializer: {
+                openXJsonSerDe: {},
               },
             },
-          },
-          schemaConfiguration: {
-            databaseName: `vem_${props.environment}_analytics`,
-            tableName: 'events',
-            roleArn: firehoseRole.roleArn,
-            catalogId: this.account,
-            region: this.region,
+            outputFormatConfiguration: {
+              serializer: {
+                parquetSerDe: {
+                  compression: "SNAPPY",
+                },
+              },
+            },
+            schemaConfiguration: {
+              databaseName: `vem_${props.environment}_analytics`,
+              tableName: "events",
+              roleArn: firehoseRole.roleArn,
+              catalogId: this.account,
+              region: this.region,
+            },
           },
         },
       },
-    });
+    );
 
-    // ==========================================
     // GLUE DATABASE AND TABLES
-    // ==========================================
-    const glueDatabase = new glue.CfnDatabase(this, 'GlueDatabase', {
+    const glueDatabase = new glue.CfnDatabase(this, "GlueDatabase", {
       catalogId: this.account,
       databaseInput: {
         name: `vem_${props.environment}_analytics`,
-        description: 'Analytics database for Virtual Events Platform',
+        description: "Analytics database for Virtual Events Platform",
       },
     });
 
-    const eventsTable = new glue.CfnTable(this, 'EventsTable', {
+    const _eventsTable = new glue.CfnTable(this, "EventsTable", {
       catalogId: this.account,
       databaseName: glueDatabase.ref,
       tableInput: {
-        name: 'events',
-        description: 'Domain events from the platform',
-        tableType: 'EXTERNAL_TABLE',
+        name: "events",
+        description: "Domain events from the platform",
+        tableType: "EXTERNAL_TABLE",
         parameters: {
-          classification: 'parquet',
-          compressionType: 'snappy',
+          classification: "parquet",
+          compressionType: "snappy",
         },
         storageDescriptor: {
           location: `s3://${this.dataLakeBucket.bucketName}/raw/events/`,
-          inputFormat: 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat',
-          outputFormat: 'org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat',
+          inputFormat:
+            "org.apache.hadoop.hive.ql.io.parquet.MapredParquetInputFormat",
+          outputFormat:
+            "org.apache.hadoop.hive.ql.io.parquet.MapredParquetOutputFormat",
           serdeInfo: {
             serializationLibrary:
-              'org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe',
+              "org.apache.hadoop.hive.ql.io.parquet.serde.ParquetHiveSerDe",
           },
           columns: [
-            { name: 'event_id', type: 'string' },
-            { name: 'event_type', type: 'string' },
-            { name: 'source', type: 'string' },
-            { name: 'timestamp', type: 'timestamp' },
-            { name: 'user_id', type: 'string' },
-            { name: 'event_context_id', type: 'string' },
-            { name: 'session_id', type: 'string' },
-            { name: 'booth_id', type: 'string' },
-            { name: 'detail', type: 'string' },
-            { name: 'metadata', type: 'map<string,string>' },
+            { name: "event_id", type: "string" },
+            { name: "event_type", type: "string" },
+            { name: "source", type: "string" },
+            { name: "timestamp", type: "timestamp" },
+            { name: "user_id", type: "string" },
+            { name: "event_context_id", type: "string" },
+            { name: "session_id", type: "string" },
+            { name: "booth_id", type: "string" },
+            { name: "detail", type: "string" },
+            { name: "metadata", type: "map<string,string>" },
           ],
         },
         partitionKeys: [
-          { name: 'year', type: 'string' },
-          { name: 'month', type: 'string' },
-          { name: 'day', type: 'string' },
+          { name: "year", type: "string" },
+          { name: "month", type: "string" },
+          { name: "day", type: "string" },
         ],
       },
     });
 
-    // ==========================================
     // ATHENA WORKGROUP
-    // ==========================================
-    const athenaWorkgroup = new athena.CfnWorkGroup(this, 'AthenaWorkgroup', {
-      name: `vem-${props.environment}-analytics`,
-      description: 'Workgroup for VEM analytics queries',
-      state: 'ENABLED',
+    const athenaWorkgroup = new athena.CfnWorkGroup(this, "AthenaWorkgroup", {
+      name: `vem-athena-analytics-${props.environment}`,
+      description: "Workgroup for VEM analytics queries",
+      state: "ENABLED",
       workGroupConfiguration: {
         resultConfiguration: {
           outputLocation: `s3://${athenaResultsBucket.bucketName}/results/`,
           encryptionConfiguration: {
-            encryptionOption: 'SSE_KMS',
+            encryptionOption: "SSE_KMS",
             kmsKey: props.encryptionKey.keyArn,
           },
         },
         enforceWorkGroupConfiguration: true,
         publishCloudWatchMetricsEnabled: true,
-        bytesScannedCutoffPerQuery: 10737418240, // 10 GB limit
+        bytesScannedCutoffPerQuery: 10737418240, // 10 GB limit per query
         engineVersion: {
-          selectedEngineVersion: 'Athena engine version 3',
+          selectedEngineVersion: "Athena engine version 3",
         },
       },
     });
 
-    // ==========================================
     // EVENT INGESTION LAMBDA
-    // ==========================================
+    const eventIngestionDLQ = new sqs.Queue(this, "EventIngestionDLQ", {
+      queueName: `vem-event-ingestion-dlq-${props.environment}`,
+      encryptionMasterKey: props.encryptionKey,
+    });
+
     const eventIngestionLambda = new lambdaNodejs.NodejsFunction(
       this,
-      'EventIngestionLambda',
+      "EventIngestionLambda",
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
-        handler: 'handler',
-        entry: path.join(__dirname, '../../src/handlers/analytics/event-ingestion.ts'),
-        functionName: `vem-${props.environment}-event-ingestion`,
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
+        entry: path.join(
+          __dirname,
+          "../../src/handlers/analytics/event-ingestion.ts",
+        ),
+        functionName: `vem-event-ingestion-lambda-${props.environment}`,
         timeout: cdk.Duration.seconds(30),
         memorySize: 512,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        deadLetterQueue: eventIngestionDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           KINESIS_STREAM_NAME: this.analyticsStream.streamName,
@@ -259,36 +273,47 @@ export class AnalyticsStack extends cdk.Stack {
           minify: true,
           sourceMap: true,
         },
-      }
+      },
     );
 
     this.analyticsStream.grantWrite(eventIngestionLambda);
 
-    new events.Rule(this, 'IngestAllEventsRule', {
+    new events.Rule(this, "IngestAllEventsRule", {
       eventBus: props.domainEventBus,
-      ruleName: `vem-${props.environment}-ingest-all-events`,
+      ruleName: `vem-ingest-all-events-rule-${props.environment}`,
       eventPattern: {
-        source: ['vem.'],
+        source: ["vem."],
       },
       targets: [new targets.LambdaFunction(eventIngestionLambda)],
     });
 
-    // ==========================================
     // REAL-TIME AGGREGATION LAMBDA
-    // ==========================================
+    const realTimeAggregationDLQ = new sqs.Queue(
+      this,
+      "RealTimeAggregationDLQ",
+      {
+        queueName: `vem-realtime-aggregation-dlq-${props.environment}`,
+        encryptionMasterKey: props.encryptionKey,
+      },
+    );
+
     const realTimeAggregationLambda = new lambdaNodejs.NodejsFunction(
       this,
-      'RealTimeAggregationLambda',
+      "RealTimeAggregationLambda",
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
-        handler: 'handler',
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
         entry: path.join(
           __dirname,
-          '../../src/handlers/analytics/real-time-aggregation.ts'
+          "../../src/handlers/analytics/real-time-aggregation.ts",
         ),
-        functionName: `vem-${props.environment}-realtime-aggregation`,
+        functionName: `vem-realtime-aggregation-lambda-${props.environment}`,
         timeout: cdk.Duration.minutes(1),
         memorySize: 1024,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        deadLetterQueue: realTimeAggregationDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -297,10 +322,10 @@ export class AnalyticsStack extends cdk.Stack {
           minify: true,
           sourceMap: true,
         },
-      }
+      },
     );
 
-    props.mainTable.grantReadWriteData(realTimeAggregationLambda);
+    props.mainTable.grantWriteData(realTimeAggregationLambda);
 
     realTimeAggregationLambda.addEventSource(
       new lambdaEventSources.KinesisEventSource(this.analyticsStream, {
@@ -310,25 +335,36 @@ export class AnalyticsStack extends cdk.Stack {
         retryAttempts: 3,
         bisectBatchOnError: true,
         reportBatchItemFailures: true,
-      })
+      }),
     );
 
-    // ==========================================
     // SCHEDULED AGGREGATION LAMBDA
-    // ==========================================
+    const scheduledAggregationDLQ = new sqs.Queue(
+      this,
+      "ScheduledAggregationDLQ",
+      {
+        queueName: `vem-scheduled-aggregation-dlq-${props.environment}`,
+        encryptionMasterKey: props.encryptionKey,
+      },
+    );
+
     const scheduledAggregationLambda = new lambdaNodejs.NodejsFunction(
       this,
-      'ScheduledAggregationLambda',
+      "ScheduledAggregationLambda",
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
-        handler: 'handler',
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
         entry: path.join(
           __dirname,
-          '../../src/handlers/analytics/scheduled-aggregation.ts'
+          "../../src/handlers/analytics/scheduled-aggregation.ts",
         ),
-        functionName: `vem-${props.environment}-scheduled-aggregation`,
+        functionName: `vem-scheduled-aggregation-lambda-${props.environment}`,
         timeout: cdk.Duration.minutes(5),
         memorySize: 1024,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        deadLetterQueue: scheduledAggregationDLQ,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -339,7 +375,7 @@ export class AnalyticsStack extends cdk.Stack {
           minify: true,
           sourceMap: true,
         },
-      }
+      },
     );
 
     props.mainTable.grantReadWriteData(scheduledAggregationLambda);
@@ -350,51 +386,56 @@ export class AnalyticsStack extends cdk.Stack {
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: [
-          'athena:StartQueryExecution',
-          'athena:GetQueryExecution',
-          'athena:GetQueryResults',
-          'athena:StopQueryExecution',
+          "athena:StartQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:StopQueryExecution",
         ],
         resources: [
           `arn:aws:athena:${this.region}:${this.account}:workgroup/${athenaWorkgroup.name}`,
         ],
-      })
+      }),
     );
 
     scheduledAggregationLambda.addToRolePolicy(
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
-        actions: ['glue:GetTable', 'glue:GetPartitions', 'glue:BatchCreatePartition'],
+        actions: [
+          "glue:GetTable",
+          "glue:GetPartitions",
+          "glue:BatchCreatePartition",
+        ],
         resources: [
           `arn:aws:glue:${this.region}:${this.account}:catalog`,
           `arn:aws:glue:${this.region}:${this.account}:database/${glueDatabase.ref}`,
           `arn:aws:glue:${this.region}:${this.account}:table/${glueDatabase.ref}/*`,
         ],
-      })
+      }),
     );
 
-    new events.Rule(this, 'HourlyAggregationRule', {
-      ruleName: `vem-${props.environment}-hourly-aggregation`,
+    new events.Rule(this, "HourlyAggregationRule", {
+      ruleName: `vem-hourly-aggregation-rule-${props.environment}`,
       schedule: events.Schedule.rate(cdk.Duration.hours(1)),
       targets: [new targets.LambdaFunction(scheduledAggregationLambda)],
     });
 
-    // ==========================================
     // REPORT GENERATOR LAMBDA
-    // ==========================================
     const reportGeneratorLambda = new lambdaNodejs.NodejsFunction(
       this,
-      'ReportGeneratorLambda',
+      "ReportGeneratorLambda",
       {
-        runtime: lambda.Runtime.NODEJS_20_X,
-        handler: 'handler',
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
         entry: path.join(
           __dirname,
-          '../../src/handlers/analytics/report-generator.ts'
+          "../../src/handlers/analytics/report-generator.ts",
         ),
-        functionName: `vem-${props.environment}-report-generator`,
+        functionName: `vem-report-generator-lambda-${props.environment}`,
         timeout: cdk.Duration.minutes(10),
         memorySize: 2048,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
         environment: {
           ENVIRONMENT: props.environment,
           MAIN_TABLE_NAME: props.mainTable.tableName,
@@ -405,10 +446,10 @@ export class AnalyticsStack extends cdk.Stack {
           minify: true,
           sourceMap: true,
         },
-      }
+      },
     );
 
-    props.mainTable.grantReadWriteData(reportGeneratorLambda);
+    props.mainTable.grantReadData(reportGeneratorLambda);
     this.dataLakeBucket.grantReadWrite(reportGeneratorLambda);
     athenaResultsBucket.grantReadWrite(reportGeneratorLambda);
 
@@ -416,52 +457,288 @@ export class AnalyticsStack extends cdk.Stack {
       new iam.PolicyStatement({
         effect: iam.Effect.ALLOW,
         actions: [
-          'athena:StartQueryExecution',
-          'athena:GetQueryExecution',
-          'athena:GetQueryResults',
+          "athena:StartQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
         ],
         resources: [
           `arn:aws:athena:${this.region}:${this.account}:workgroup/${athenaWorkgroup.name}`,
         ],
-      })
+      }),
     );
 
-    // ==========================================
+    // EXCEL EXPORTER LAMBDA
+    const excelExporterLambda = new lambdaNodejs.NodejsFunction(
+      this,
+      "ExcelExporterLambda",
+      {
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
+        entry: path.join(
+          __dirname,
+          "../../src/handlers/analytics/excel-exporter.ts",
+        ),
+        functionName: `vem-excel-exporter-lambda-${props.environment}`,
+        timeout: cdk.Duration.minutes(5),
+        memorySize: 1024,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        environment: {
+          ENVIRONMENT: props.environment,
+          MAIN_TABLE_NAME: props.mainTable.tableName,
+          DATA_LAKE_BUCKET: this.dataLakeBucket.bucketName,
+          ATHENA_WORKGROUP: athenaWorkgroup.name,
+        },
+        bundling: {
+          minify: true,
+          sourceMap: true,
+        },
+      },
+    );
+
+    props.mainTable.grantReadWriteData(excelExporterLambda);
+    this.dataLakeBucket.grantReadWrite(excelExporterLambda);
+    athenaResultsBucket.grantReadWrite(excelExporterLambda);
+
+    excelExporterLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: [
+          "athena:StartQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:StopQueryExecution",
+        ],
+        resources: [
+          `arn:aws:athena:${this.region}:${this.account}:workgroup/${athenaWorkgroup.name}`,
+        ],
+      }),
+    );
+
+    excelExporterLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["glue:GetTable", "glue:GetPartitions"],
+        resources: [
+          `arn:aws:glue:${this.region}:${this.account}:catalog`,
+          `arn:aws:glue:${this.region}:${this.account}:database/${glueDatabase.ref}`,
+          `arn:aws:glue:${this.region}:${this.account}:table/${glueDatabase.ref}/*`,
+        ],
+      }),
+    );
+
+    // BENCHMARK CALCULATOR LAMBDA
+    const benchmarkCalculatorLambda = new lambdaNodejs.NodejsFunction(
+      this,
+      "BenchmarkCalculatorLambda",
+      {
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
+        entry: path.join(
+          __dirname,
+          "../../src/handlers/analytics/benchmark-calculator.ts",
+        ),
+        functionName: `vem-benchmark-calculator-lambda-${props.environment}`,
+        timeout: cdk.Duration.minutes(5),
+        memorySize: 512,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        environment: {
+          ENVIRONMENT: props.environment,
+          MAIN_TABLE_NAME: props.mainTable.tableName,
+          DATA_LAKE_BUCKET: this.dataLakeBucket.bucketName,
+          ATHENA_WORKGROUP: athenaWorkgroup.name,
+        },
+        bundling: {
+          minify: true,
+          sourceMap: true,
+        },
+      },
+    );
+
+    props.mainTable.grantReadWriteData(benchmarkCalculatorLambda);
+    this.dataLakeBucket.grantRead(benchmarkCalculatorLambda);
+    athenaResultsBucket.grantReadWrite(benchmarkCalculatorLambda);
+
+    benchmarkCalculatorLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: [
+          "athena:StartQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:StopQueryExecution",
+        ],
+        resources: [
+          `arn:aws:athena:${this.region}:${this.account}:workgroup/${athenaWorkgroup.name}`,
+        ],
+      }),
+    );
+
+    benchmarkCalculatorLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["glue:GetTable", "glue:GetPartitions"],
+        resources: [
+          `arn:aws:glue:${this.region}:${this.account}:catalog`,
+          `arn:aws:glue:${this.region}:${this.account}:database/${glueDatabase.ref}`,
+          `arn:aws:glue:${this.region}:${this.account}:table/${glueDatabase.ref}/*`,
+        ],
+      }),
+    );
+
+    // PDF EXPORTER LAMBDA
+    const pdfExporterLambda = new lambdaNodejs.NodejsFunction(
+      this,
+      "PdfExporterLambda",
+      {
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
+        entry: path.join(
+          __dirname,
+          "../../src/handlers/analytics/pdf-exporter.ts",
+        ),
+        functionName: `vem-pdf-exporter-lambda-${props.environment}`,
+        timeout: cdk.Duration.minutes(5),
+        memorySize: 1024,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        environment: {
+          ENVIRONMENT: props.environment,
+          MAIN_TABLE_NAME: props.mainTable.tableName,
+          DATA_LAKE_BUCKET: this.dataLakeBucket.bucketName,
+          ATHENA_WORKGROUP: athenaWorkgroup.name,
+        },
+        bundling: {
+          minify: true,
+          sourceMap: true,
+        },
+      },
+    );
+
+    props.mainTable.grantReadWriteData(pdfExporterLambda);
+    this.dataLakeBucket.grantReadWrite(pdfExporterLambda);
+    athenaResultsBucket.grantReadWrite(pdfExporterLambda);
+
+    pdfExporterLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: [
+          "athena:StartQueryExecution",
+          "athena:GetQueryExecution",
+          "athena:GetQueryResults",
+          "athena:StopQueryExecution",
+        ],
+        resources: [
+          `arn:aws:athena:${this.region}:${this.account}:workgroup/${athenaWorkgroup.name}`,
+        ],
+      }),
+    );
+
+    pdfExporterLambda.addToRolePolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.ALLOW,
+        actions: ["glue:GetTable", "glue:GetPartitions"],
+        resources: [
+          `arn:aws:glue:${this.region}:${this.account}:catalog`,
+          `arn:aws:glue:${this.region}:${this.account}:database/${glueDatabase.ref}`,
+          `arn:aws:glue:${this.region}:${this.account}:table/${glueDatabase.ref}/*`,
+        ],
+      }),
+    );
+
+    // DASHBOARD API LAMBDA
+    const dashboardApiLambda = new lambdaNodejs.NodejsFunction(
+      this,
+      "DashboardApiLambda",
+      {
+        runtime: lambda.Runtime.NODEJS_22_X,
+        architecture: lambda.Architecture.ARM_64,
+        handler: "handler",
+        entry: path.join(
+          __dirname,
+          "../../src/handlers/analytics/dashboard-api.ts",
+        ),
+        functionName: `vem-dashboard-api-lambda-${props.environment}`,
+        timeout: cdk.Duration.seconds(10),
+        memorySize: 256,
+        tracing: lambda.Tracing.ACTIVE,
+        logRetention: logs.RetentionDays.ONE_MONTH,
+        environment: {
+          ENVIRONMENT: props.environment,
+          MAIN_TABLE_NAME: props.mainTable.tableName,
+        },
+        bundling: {
+          minify: true,
+          sourceMap: true,
+        },
+      },
+    );
+
+    props.mainTable.grantReadData(dashboardApiLambda);
+
     // SSM PARAMETERS
-    // ==========================================
-    new ssm.StringParameter(this, 'AnalyticsStreamNameParam', {
+    new ssm.StringParameter(this, "AnalyticsStreamNameParam", {
       parameterName: `/vem/${props.environment}/analytics-stream-name`,
       stringValue: this.analyticsStream.streamName,
     });
 
-    new ssm.StringParameter(this, 'DataLakeBucketNameParam', {
+    new ssm.StringParameter(this, "DataLakeBucketNameParam", {
       parameterName: `/vem/${props.environment}/data-lake-bucket-name`,
       stringValue: this.dataLakeBucket.bucketName,
     });
 
-    new ssm.StringParameter(this, 'AthenaWorkgroupNameParam', {
+    new ssm.StringParameter(this, "AthenaWorkgroupNameParam", {
       parameterName: `/vem/${props.environment}/athena-workgroup-name`,
       stringValue: athenaWorkgroup.name,
     });
 
-    new ssm.StringParameter(this, 'GlueDatabaseNameParam', {
+    new ssm.StringParameter(this, "GlueDatabaseNameParam", {
       parameterName: `/vem/${props.environment}/glue-database-name`,
       stringValue: glueDatabase.ref,
     });
 
-    // ==========================================
-    // OUTPUTS
-    // ==========================================
-    new cdk.CfnOutput(this, 'AnalyticsStreamName', {
+    new ssm.StringParameter(this, "ExcelExporterFunctionNameParam", {
+      parameterName: `/vem/${props.environment}/excel-exporter-function-name`,
+      stringValue: excelExporterLambda.functionName,
+    });
+
+    new ssm.StringParameter(this, "BenchmarkCalculatorFunctionNameParam", {
+      parameterName: `/vem/${props.environment}/benchmark-calculator-function-name`,
+      stringValue: benchmarkCalculatorLambda.functionName,
+    });
+
+    new ssm.StringParameter(this, "DashboardApiFunctionNameParam", {
+      parameterName: `/vem/${props.environment}/dashboard-api-function-name`,
+      stringValue: dashboardApiLambda.functionName,
+    });
+
+    // STACK OUTPUTS
+    new cdk.CfnOutput(this, "AnalyticsStreamName", {
       value: this.analyticsStream.streamName,
     });
 
-    new cdk.CfnOutput(this, 'DataLakeBucketName', {
+    new cdk.CfnOutput(this, "DataLakeBucketName", {
       value: this.dataLakeBucket.bucketName,
     });
 
-    new cdk.CfnOutput(this, 'AthenaWorkgroupName', {
+    new cdk.CfnOutput(this, "AthenaWorkgroupName", {
       value: athenaWorkgroup.name,
+    });
+
+    new cdk.CfnOutput(this, "ExcelExporterFunctionName", {
+      value: excelExporterLambda.functionName,
+    });
+
+    new cdk.CfnOutput(this, "BenchmarkCalculatorFunctionName", {
+      value: benchmarkCalculatorLambda.functionName,
+    });
+
+    new cdk.CfnOutput(this, "DashboardApiFunctionName", {
+      value: dashboardApiLambda.functionName,
     });
   }
 }

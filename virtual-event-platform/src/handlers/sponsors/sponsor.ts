@@ -55,19 +55,23 @@ async function publishDomainEvent(
   source: string,
   detail: any
 ) {
-  await eventBridgeClient.send(
-    new PutEventsCommand({
-      Entries: [
-        {
-          EventBusName: EVENT_BUS_NAME,
-          Source: source,
-          DetailType: eventType,
-          Detail: JSON.stringify(detail),
-          Time: new Date(),
-        },
-      ],
-    })
-  );
+  try {
+    await eventBridgeClient.send(
+      new PutEventsCommand({
+        Entries: [
+          {
+            EventBusName: EVENT_BUS_NAME,
+            Source: source,
+            DetailType: eventType,
+            Detail: JSON.stringify(detail),
+            Time: new Date(),
+          },
+        ],
+      })
+    );
+  } catch (error) {
+    console.warn(`[WARN] Failed to publish domain event: ${eventType}`, error);
+  }
 }
 
 // ── Sponsor Operations ───────────────────────────────────

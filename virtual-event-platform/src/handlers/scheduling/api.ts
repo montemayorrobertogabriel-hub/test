@@ -16,8 +16,13 @@ import {
   assignSpeakerToSession, registerAttendee, unregisterAttendee, listRegistrations,
   CreateSessionSchema, UpdateSessionSchema,
 } from './sessions';
-import { getCalendar } from './calendar';
+import { getCalendar, exportIcal } from './calendar';
 import { publishDomainEvent } from './event-publisher';
+import { startSession, endSession } from './sessions';
+import {
+  buildScheduleGrid, moveSession, bulkSchedule, proposeSchedule,
+  MoveSessionSchema, BulkScheduleSchema, ScheduleQuerySchema,
+} from './schedule-builder';
 
 // Set up the DynamoDB and EventBridge clients
 const dynamoClient = new DynamoDBClient({});
@@ -189,6 +194,129 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
       const timezone = event.queryStringParameters?.timezone;
       const calendar = await getCalendar(docClient, eventId, timezone);
       return createResponse(200, calendar);
+    }
+
+    // GET /api/v1/events/:id/calendar.ics
+    // Downloads the full event schedule as an iCal (.ics) file.
+    // Query params: timezone, sessionIds (comma-separated), calendarName.
+    if (path.match(/\/api\/v1\/events\/[\w-]+\/calendar\.ics$/) && method === 'GET') {
+      const eventId     = path.split('/')[4];
+      const timezone    = event.queryStringParameters?.timezone;
+      const calName     = event.queryStringParameters?.calendarName;
+      const rawIds      = event.queryStringParameters?.sessionIds;
+      const sessionIds  = rawIds ? rawIds.split(',').map((s) => s.trim()) : undefined;
+
+      const ics = await exportIcal(docClient, eventId, {
+        timezone,
+        calendarName: calName,
+        sessionIds,
+      });
+
+      return {
+        statusCode: 200,
+        headers: {
+          'Content-Type':        'text/calendar; charset=utf-8',
+          'Content-Disposition': `attachment; filename="event-${eventId}.ics"`,
+        },
+        body: ics,
+      };
+    }
+
+    // PATCH /api/v1/sessions/:id/start
+    // Transitions a session from SCHEDULED → LIVE (domain model start() method).
+    if (path.match(/\/api\/v1\/sessions\/[\w-]+\/start$/) && method === 'PATCH') {
+      const sessionId = path.split('/')[4];
+      const session   = await startSession(docClient, eventBridgeClient, sessionId);
+      return createResponse(200, session);
+    }
+
+    // PATCH /api/v1/sessions/:id/end
+    // Transitions a session from LIVE → ENDED (domain model end() method).
+    if (path.match(/\/api\/v1\/sessions\/[\w-]+\/end$/) && method === 'PATCH') {
+      const sessionId = path.split('/')[4];
+      const session   = await endSession(docClient, eventBridgeClient, sessionId);
+      return createResponse(200, session);
+    }
+
+    // ── Schedule Builder routes ──
+
+    // GET /api/v1/events/:id/schedule
+    // Returns the full grid for a single day. Query params: date, timezone, startHour, endHour, slotMinutes.
+    if (path.match(/\/api\/v1\/events\/[\w-]+\/schedule$/) && method === 'GET') {
+      const eventId = path.split('/')[4];
+      const queryParams = ScheduleQuerySchema.parse(event.queryStringParameters || {});
+
+      // Fetch tracks so we can build the grid columns
+      const { listTracks: lt } = await import('./tracks');
+      const tracks = await lt(docClient, eventId);
+
+      const grid = await buildScheduleGrid(docClient, eventId, tracks, queryParams);
+      return createResponse(200, grid);
+    }
+
+    // PATCH /api/v1/sessions/:id/move
+    // Moves a session to a new time slot (and optionally a new track).
+    if (path.match(/\/api\/v1\/sessions\/[\w-]+\/move$/) && method === 'PATCH') {
+      const sessionId = path.split('/')[4];
+      const body = JSON.parse(event.body || '{}');
+      const validated = MoveSessionSchema.parse(body);
+      const result = await moveSession(docClient, eventBridgeClient, sessionId, validated);
+      const status = result.success ? 200 : 409;
+      return createResponse(status, result);
+    }
+
+    // POST /api/v1/events/:id/schedule/bulk
+    // Applies multiple session moves in one call. Supports partial success.
+    if (path.match(/\/api\/v1\/events\/[\w-]+\/schedule\/bulk$/) && method === 'POST') {
+      const body = JSON.parse(event.body || '{}');
+      const validated = BulkScheduleSchema.parse(body);
+      const result = await bulkSchedule(docClient, eventBridgeClient, validated);
+      return createResponse(200, result);
+    }
+
+    // POST /api/v1/events/:id/schedule/propose
+    // Generates a conflict-free schedule proposal for a list of unscheduled sessions.
+    // Does NOT write to DynamoDB — returns proposals for the client to review and confirm.
+    if (path.match(/\/api\/v1\/events\/[\w-]+\/schedule\/propose$/) && method === 'POST') {
+      const eventId = path.split('/')[4];
+      const body = JSON.parse(event.body || '{}');
+      const { sessionIds, date, timezone = 'UTC', startHour = 8, endHour = 20 } = body;
+
+      if (!Array.isArray(sessionIds) || sessionIds.length === 0) {
+        return createResponse(400, { error: 'sessionIds must be a non-empty array' });
+      }
+
+      const { listTracks: lt } = await import('./tracks');
+      const tracks = await lt(docClient, eventId);
+
+      const result = await proposeSchedule(docClient, eventId, sessionIds, tracks, {
+        date, timezone, startHour, endHour,
+      });
+      return createResponse(200, result);
+    }
+
+    // ── Timezone utility route ──
+
+    // GET /api/v1/sessions/:id/timeslot?timezone=Asia/Manila
+    // Returns a session's time slot converted to the requested display timezone, with a formatted label.
+    if (path.match(/\/api\/v1\/sessions\/[\w-]+\/timeslot$/) && method === 'GET') {
+      const sessionId = path.split('/')[4];
+      const tz = event.queryStringParameters?.timezone ?? 'UTC';
+      const session = await getSession(docClient, sessionId);
+      if (!session) return createResponse(404, { error: 'Session not found' });
+
+      const { toTimezone, format, formatDuration, isValidTimezone } = await import('./timezone-converter');
+      if (!isValidTimezone(tz)) {
+        return createResponse(400, { error: `Invalid timezone: ${tz}` });
+      }
+
+      const converted = toTimezone(session.timeSlot, tz);
+      return createResponse(200, {
+        original:  session.timeSlot,
+        converted,
+        formatted: format(converted, { locale: 'en-US', showTimezone: true }),
+        duration:  formatDuration(session.timeSlot),
+      });
     }
 
     return createResponse(404, { error: 'Route not found' });

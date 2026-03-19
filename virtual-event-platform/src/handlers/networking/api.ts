@@ -1017,7 +1017,7 @@ export const handler: APIGatewayProxyHandlerV2 = async (event) => {
     if (error instanceof z.ZodError) {
       return createResponse(400, {
         error: 'Validation error',
-        details: error.errors,
+        details: error.issues,
       });
     }
 

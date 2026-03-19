@@ -1,233 +1,265 @@
 // src/handlers/scheduling/__tests__/tracks.test.ts
-// Unit tests for the tracks module.
-// We mock DynamoDB and EventBridge so no real AWS calls are made during testing.
 
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { mockClient } from 'aws-sdk-client-mock';
-import 'aws-sdk-client-mock-jest';
-import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand, DeleteCommand } from '@aws-sdk/lib-dynamodb';
-import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
+import {
+  createTrack,
+  listTracks,
+  getTrack,
+  updateTrack,
+  deleteTrack,
+} from '../tracks';
 
-import { createTrack, listTracks, getTrack, updateTrack, deleteTrack } from '../tracks';
+// ─── Mock helpers ─────────────────────────────────────────────────────────────
 
-// Set up the mocks — these replace the real AWS clients during tests
-const ddbMock = mockClient(DynamoDBDocumentClient);
-const ebMock = mockClient(EventBridgeClient);
+function makeDdbClient(sendImpl: jest.Mock): DynamoDBDocumentClient {
+  return { send: sendImpl } as unknown as DynamoDBDocumentClient;
+}
 
-// Create fake client instances to pass into our functions
-const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const eventBridgeClient = new EventBridgeClient({});
+function makeEbClient(): EventBridgeClient {
+  return { send: jest.fn().mockResolvedValue({}) } as unknown as EventBridgeClient;
+}
 
-// Set the environment variables that our functions need
-process.env.MAIN_TABLE_NAME = 'test-table';
-process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
-
-// Reset all mocks before each test so they don't bleed into each other
 beforeEach(() => {
-  ddbMock.reset();
-  ebMock.reset();
+  process.env.MAIN_TABLE_NAME       = 'test-table';
+  process.env.DOMAIN_EVENT_BUS_NAME = 'test-bus';
 });
 
-afterAll(() => {
-  docClient.destroy();
-  eventBridgeClient.destroy();
+// ─── Fixtures ─────────────────────────────────────────────────────────────────
+
+const makeTrack = (overrides = {}) => ({
+  trackId:     'track-1',
+  eventId:     'event-1',
+  name:        'Main Stage',
+  description: 'The main stage',
+  color:       '#3B82F6',
+  icon:        undefined,
+  sessions:    [],
+  createdAt:   '2024-01-01T00:00:00Z',
+  updatedAt:   '2024-01-01T00:00:00Z',
+  ...overrides,
 });
 
-// ─────────────────────────────────────────────
-// createTrack
-// ─────────────────────────────────────────────
+const validInput = {
+  name:  'Main Stage',
+  color: '#3B82F6',
+};
+
+// ─── createTrack ──────────────────────────────────────────────────────────────
+
 describe('createTrack', () => {
-  it('should create a track and return it', async () => {
-    ddbMock.on(PutCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
-
-    const result = await createTrack(docClient, eventBridgeClient, 'event-123', {
-      name: 'Main Stage',
-      color: '#FF5733',
-      description: 'Primary keynote track',
-    });
-
+  it('returns a track with the provided name', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createTrack(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
     expect(result.name).toBe('Main Stage');
-    expect(result.color).toBe('#FF5733');
-    expect(result.eventId).toBe('event-123');
-    expect(result.trackId).toBeDefined();
-    expect(result.sessions).toEqual([]);
-    expect(result.createdAt).toBeDefined();
-    expect(ddbMock).toHaveReceivedCommandTimes(PutCommand, 1);
-    expect(ebMock).toHaveReceivedCommandTimes(PutEventsCommand, 1);
   });
 
-  it('should publish a TrackCreated domain event', async () => {
-    ddbMock.on(PutCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
+  it('returns a track with the correct eventId', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createTrack(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.eventId).toBe('event-1');
+  });
 
-    await createTrack(docClient, eventBridgeClient, 'event-123', {
-      name: 'Workshop Room',
-      color: '#00FF00',
-    });
+  it('assigns a non-empty trackId (ULID)', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createTrack(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.trackId).toBeTruthy();
+    expect(typeof result.trackId).toBe('string');
+  });
 
-    expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-      Entries: expect.arrayContaining([
-        expect.objectContaining({ DetailType: 'TrackCreated' }),
-      ]),
-    });
+  it('initialises sessions as an empty array', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createTrack(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.sessions).toEqual([]);
+  });
+
+  it('sets the color from input', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createTrack(makeDdbClient(send), makeEbClient(), 'event-1', { name: 'Workshop', color: '#EF4444' });
+    expect(result.color).toBe('#EF4444');
+  });
+
+  it('calls DynamoDB PutCommand once', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await createTrack(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes a TrackCreated domain event', async () => {
+    const ddbSend = jest.fn().mockResolvedValue({});
+    const ebSend  = jest.fn().mockResolvedValue({});
+    const eb      = { send: ebSend } as unknown as EventBridgeClient;
+    await createTrack(makeDdbClient(ddbSend), eb, 'event-1', validInput);
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('TrackCreated');
   });
 });
 
-// ─────────────────────────────────────────────
-// listTracks
-// ─────────────────────────────────────────────
+// ─── listTracks ───────────────────────────────────────────────────────────────
+
 describe('listTracks', () => {
-  it('should return all tracks for an event', async () => {
-    ddbMock.on(QueryCommand).resolves({
-      Items: [
-        { trackId: 'track-1', name: 'Main Stage', color: '#FF0000', eventId: 'event-123', sessions: [] },
-        { trackId: 'track-2', name: 'Workshop Room', color: '#00FF00', eventId: 'event-123', sessions: [] },
-      ],
-    });
-
-    const result = await listTracks(docClient, 'event-123');
-
-    expect(result).toHaveLength(2);
-    expect(result[0].name).toBe('Main Stage');
-    expect(result[1].name).toBe('Workshop Room');
-  });
-
-  it('should return an empty array if no tracks exist', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-    const result = await listTracks(docClient, 'event-123');
-
+  it('returns an empty array when there are no tracks', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await listTracks(makeDdbClient(send), 'event-1');
     expect(result).toEqual([]);
   });
+
+  it('returns all tracks returned by DynamoDB', async () => {
+    const items = [makeTrack(), makeTrack({ trackId: 'track-2', name: 'Workshop' })];
+    const send  = jest.fn().mockResolvedValue({ Items: items });
+    const result = await listTracks(makeDdbClient(send), 'event-1');
+    expect(result).toHaveLength(2);
+  });
+
+  it('queries with the correct PK and SK prefix for the event', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await listTracks(makeDdbClient(send), 'event-42');
+    const params = send.mock.calls[0][0].input;
+    expect(params.ExpressionAttributeValues[':pk']).toBe('EVENT#event-42');
+    expect(params.ExpressionAttributeValues[':sk']).toBe('TRACK#');
+  });
 });
 
-// ─────────────────────────────────────────────
-// getTrack
-// ─────────────────────────────────────────────
+// ─── getTrack ─────────────────────────────────────────────────────────────────
+
 describe('getTrack', () => {
-  it('should return a track when found', async () => {
-    ddbMock.on(QueryCommand).resolves({
-      Items: [{ trackId: 'track-1', name: 'Main Stage', color: '#FF0000', eventId: 'event-123', sessions: [] }],
-    });
+  it('returns null when the track does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await getTrack(makeDdbClient(send), 'missing-id');
+    expect(result).toBeNull();
+  });
 
-    const result = await getTrack(docClient, 'track-1');
-
-    expect(result).not.toBeNull();
+  it('returns the track when found via GSI1', async () => {
+    const track  = makeTrack();
+    const send   = jest.fn().mockResolvedValue({ Items: [track] });
+    const result = await getTrack(makeDdbClient(send), 'track-1');
     expect(result?.trackId).toBe('track-1');
     expect(result?.name).toBe('Main Stage');
   });
 
-  it('should return null when track is not found', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-    const result = await getTrack(docClient, 'nonexistent-track');
-
-    expect(result).toBeNull();
+  it('queries GSI1 with the correct key expressions', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await getTrack(makeDdbClient(send), 'track-xyz');
+    const params = send.mock.calls[0][0].input;
+    expect(params.IndexName).toBe('GSI1');
+    expect(params.ExpressionAttributeValues[':pk']).toBe('TRACK#track-xyz');
+    expect(params.ExpressionAttributeValues[':sk']).toBe('METADATA');
   });
 });
 
-// ─────────────────────────────────────────────
-// updateTrack
-// ─────────────────────────────────────────────
+// ─── updateTrack ──────────────────────────────────────────────────────────────
+
 describe('updateTrack', () => {
-  it('should update a track and return the updated data', async () => {
-    ddbMock
-      .on(QueryCommand)
-      .resolves({
-        Items: [{ trackId: 'track-1', name: 'Main Stage', color: '#FF0000', eventId: 'event-123', sessions: [] }],
-      })
-      .on(UpdateCommand)
-      .resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
-
-    const result = await updateTrack(docClient, eventBridgeClient, 'track-1', { name: 'Keynote Hall' });
-
-    expect(result.name).toBe('Keynote Hall');
-    expect(result.trackId).toBe('track-1');
-    expect(ddbMock).toHaveReceivedCommandTimes(UpdateCommand, 1);
-  });
-
-  it('should throw an error if track does not exist', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
+  it('throws "Track not found" when the track does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
     await expect(
-      updateTrack(docClient, eventBridgeClient, 'nonexistent-track', { name: 'New Name' })
+      updateTrack(makeDdbClient(send), makeEbClient(), 'missing', { name: 'New Name' })
     ).rejects.toThrow('Track not found');
   });
 
-  it('should publish a TrackUpdated domain event', async () => {
-    ddbMock
-      .on(QueryCommand)
-      .resolves({
-        Items: [{ trackId: 'track-1', name: 'Main Stage', color: '#FF0000', eventId: 'event-123', sessions: [] }],
-      })
-      .on(UpdateCommand)
-      .resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
+  it('returns the updated track with the new name', async () => {
+    const existing = makeTrack();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] }) // getTrack
+      .mockResolvedValue({});                        // UpdateCommand + EB
+    const result = await updateTrack(makeDdbClient(send), makeEbClient(), 'track-1', { name: 'New Name' });
+    expect(result.name).toBe('New Name');
+  });
 
-    await updateTrack(docClient, eventBridgeClient, 'track-1', { color: '#0000FF' });
+  it('preserves fields that were not updated', async () => {
+    const existing = makeTrack();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const result = await updateTrack(makeDdbClient(send), makeEbClient(), 'track-1', { name: 'New Name' });
+    expect(result.color).toBe('#3B82F6');
+    expect(result.sessions).toEqual([]);
+  });
 
-    expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-      Entries: expect.arrayContaining([
-        expect.objectContaining({ DetailType: 'TrackUpdated' }),
-      ]),
-    });
+  it('updates the color when provided', async () => {
+    const existing = makeTrack();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const result = await updateTrack(makeDdbClient(send), makeEbClient(), 'track-1', { color: '#10B981' });
+    expect(result.color).toBe('#10B981');
+  });
+
+  it('publishes a TrackUpdated domain event', async () => {
+    const existing = makeTrack();
+    const ddbSend  = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await updateTrack(makeDdbClient(ddbSend), eb, 'track-1', { name: 'Updated' });
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('TrackUpdated');
+  });
+
+  it('updates the updatedAt timestamp', async () => {
+    const existing = makeTrack();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const before = new Date().toISOString();
+    const result = await updateTrack(makeDdbClient(send), makeEbClient(), 'track-1', { name: 'X' });
+    expect(result.updatedAt >= before).toBe(true);
   });
 });
 
-// ─────────────────────────────────────────────
-// deleteTrack
-// ─────────────────────────────────────────────
-describe('deleteTrack', () => {
-  it('should delete a track with no sessions', async () => {
-    ddbMock
-      .on(QueryCommand)
-      .resolves({
-        Items: [{ trackId: 'track-1', name: 'Main Stage', color: '#FF0000', eventId: 'event-123', sessions: [] }],
-      })
-      .on(DeleteCommand)
-      .resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
+// ─── deleteTrack ──────────────────────────────────────────────────────────────
 
-    await expect(deleteTrack(docClient, eventBridgeClient, 'track-1')).resolves.not.toThrow();
-    expect(ddbMock).toHaveReceivedCommandTimes(DeleteCommand, 1);
+describe('deleteTrack', () => {
+  it('throws "Track not found" when the track does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await expect(
+      deleteTrack(makeDdbClient(send), makeEbClient(), 'missing')
+    ).rejects.toThrow('Track not found');
   });
 
-  it('should throw if the track still has sessions assigned', async () => {
-    ddbMock.on(QueryCommand).resolves({
-      Items: [{ trackId: 'track-1', name: 'Main Stage', color: '#FF0000', eventId: 'event-123', sessions: ['session-1'] }],
-    });
-
+  it('throws when the track still has sessions assigned', async () => {
+    const trackWithSessions = makeTrack({ sessions: ['s1', 's2'] });
+    const send = jest.fn().mockResolvedValueOnce({ Items: [trackWithSessions] });
     await expect(
-      deleteTrack(docClient, eventBridgeClient, 'track-1')
+      deleteTrack(makeDdbClient(send), makeEbClient(), 'track-1')
     ).rejects.toThrow('Cannot delete track with assigned sessions');
   });
 
-  it('should throw if track does not exist', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
+  it('resolves without error when the track is empty', async () => {
+    const emptyTrack = makeTrack({ sessions: [] });
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [emptyTrack] }) // getTrack
+      .mockResolvedValue({});                          // DeleteCommand + EB
     await expect(
-      deleteTrack(docClient, eventBridgeClient, 'nonexistent-track')
-    ).rejects.toThrow('Track not found');
+      deleteTrack(makeDdbClient(send), makeEbClient(), 'track-1')
+    ).resolves.toBeUndefined();
   });
 
-  it('should publish a TrackDeleted domain event on successful delete', async () => {
-    ddbMock
-      .on(QueryCommand)
-      .resolves({
-        Items: [{ trackId: 'track-1', name: 'Main Stage', color: '#FF0000', eventId: 'event-123', sessions: [] }],
-      })
-      .on(DeleteCommand)
-      .resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
+  it('calls DeleteCommand with the correct PK and SK', async () => {
+    const emptyTrack = makeTrack({ sessions: [] });
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [emptyTrack] })
+      .mockResolvedValue({});
+    await deleteTrack(makeDdbClient(send), makeEbClient(), 'track-1');
+    // second call is the DeleteCommand
+    const deleteParams = send.mock.calls[1][0].input;
+    expect(deleteParams.Key.PK).toBe('EVENT#event-1');
+    expect(deleteParams.Key.SK).toBe('TRACK#track-1');
+  });
 
-    await deleteTrack(docClient, eventBridgeClient, 'track-1');
-
-    expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-      Entries: expect.arrayContaining([
-        expect.objectContaining({ DetailType: 'TrackDeleted' }),
-      ]),
-    });
+  it('publishes a TrackDeleted domain event', async () => {
+    const emptyTrack = makeTrack({ sessions: [] });
+    const ddbSend    = jest.fn()
+      .mockResolvedValueOnce({ Items: [emptyTrack] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await deleteTrack(makeDdbClient(ddbSend), eb, 'track-1');
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('TrackDeleted');
   });
 });

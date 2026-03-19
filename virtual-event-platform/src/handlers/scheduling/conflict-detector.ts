@@ -1,18 +1,13 @@
-
+// src/handlers/scheduling/conflict-detector.ts
 // This file handles all scheduling conflict detection logic.
 // It checks whether a speaker or track is already booked during a given time slot.
 // These functions are called automatically when a session is created or updated.
 
 import { DynamoDBDocumentClient, QueryCommand } from '@aws-sdk/lib-dynamodb';
+import { overlaps } from './timezone-converter';
+import { TimeSlot } from './sessions';
 
 const TABLE_NAME = process.env.MAIN_TABLE_NAME!;
-
-// A time slot defines when a session starts and ends
-interface TimeSlot {
-  startTime: string;
-  endTime: string;
-  timezone: string;
-}
 
 // Represents a scheduling conflict (e.g. speaker or track double-booked)
 export interface Conflict {
@@ -28,15 +23,9 @@ enum SessionStatus {
   CANCELLED = 'CANCELLED',
 }
 
-// Returns true if two time slots overlap with each other.
-// Adjacent slots (one ends exactly when the other starts) do NOT count as overlapping.
-export function timeSlotsOverlap(slot1: TimeSlot, slot2: TimeSlot): boolean {
-  const start1 = new Date(slot1.startTime).getTime();
-  const end1 = new Date(slot1.endTime).getTime();
-  const start2 = new Date(slot2.startTime).getTime();
-  const end2 = new Date(slot2.endTime).getTime();
-  return start1 < end2 && start2 < end1;
-}
+// Re-export overlaps from timezone-converter so existing callers don't break.
+// The new implementation is timezone-aware (normalises both slots to UTC before comparing).
+export { overlaps as timeSlotsOverlap } from './timezone-converter';
 
 // Checks if a speaker is already booked during the given time slot.
 // Returns the conflicting session if found, or null if the speaker is free.
@@ -65,7 +54,7 @@ export async function checkSpeakerConflict(
     // Cancelled sessions don't count as conflicts
     if (item.status === SessionStatus.CANCELLED) continue;
 
-    if (timeSlotsOverlap(timeSlot, item.timeSlot)) {
+    if (overlaps(timeSlot, item.timeSlot)) {
       return {
         type: 'SPEAKER',
         conflictingSessionId: item.sessionId,
@@ -102,7 +91,7 @@ export async function checkTrackConflict(
     if (excludeSessionId && item.sessionId === excludeSessionId) continue;
     if (item.status === SessionStatus.CANCELLED) continue;
 
-    if (timeSlotsOverlap(timeSlot, item.timeSlot)) {
+    if (overlaps(timeSlot, item.timeSlot)) {
       return {
         type: 'TRACK',
         conflictingSessionId: item.sessionId,

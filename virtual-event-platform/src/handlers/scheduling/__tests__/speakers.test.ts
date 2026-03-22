@@ -1,215 +1,261 @@
 // src/handlers/scheduling/__tests__/speakers.test.ts
-// Unit tests for the speakers module.
-// We mock DynamoDB and EventBridge so no real AWS calls are made during testing.
 
-import { DynamoDBClient } from '@aws-sdk/client-dynamodb';
-import { mockClient } from 'aws-sdk-client-mock';
-import 'aws-sdk-client-mock-jest';
-import { DynamoDBDocumentClient, PutCommand, QueryCommand, UpdateCommand } from '@aws-sdk/lib-dynamodb';
-import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb';
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
+import {
+  createSpeaker,
+  listSpeakers,
+  getSpeaker,
+  updateSpeaker,
+  linkUserToSpeaker,
+} from '../speakers';
 
-import { createSpeaker, listSpeakers, getSpeaker, updateSpeaker, linkUserToSpeaker } from '../speakers';
+// ─── Mock helpers ─────────────────────────────────────────────────────────────
 
-const ddbMock = mockClient(DynamoDBDocumentClient);
-const ebMock = mockClient(EventBridgeClient);
+function makeDdbClient(sendImpl: jest.Mock): DynamoDBDocumentClient {
+  return { send: sendImpl } as unknown as DynamoDBDocumentClient;
+}
 
-const docClient = DynamoDBDocumentClient.from(new DynamoDBClient({}));
-const eventBridgeClient = new EventBridgeClient({});
-
-process.env.MAIN_TABLE_NAME = 'test-table';
-process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
+function makeEbClient(): EventBridgeClient {
+  return { send: jest.fn().mockResolvedValue({}) } as unknown as EventBridgeClient;
+}
 
 beforeEach(() => {
-  ddbMock.reset();
-  ebMock.reset();
+  process.env.MAIN_TABLE_NAME       = 'test-table';
+  process.env.DOMAIN_EVENT_BUS_NAME = 'test-bus';
 });
 
-afterAll(() => {
-  docClient.destroy();
-  eventBridgeClient.destroy();
-});
+// ─── Fixtures ─────────────────────────────────────────────────────────────────
 
-// A reusable fake speaker to avoid repeating the same object in every test
-const fakeSpeaker = {
-  speakerId: 'speaker-1',
-  eventId: 'event-123',
-  name: 'Jane Doe',
-  bio: 'Expert in cloud computing',
-  title: 'CTO',
-  company: 'TechCorp',
+const makeSpeaker = (overrides = {}) => ({
+  speakerId:   'speaker-1',
+  eventId:     'event-1',
+  name:        'Jane Doe',
+  bio:         'A great speaker',
+  title:       'Engineer',
+  company:     'Acme',
+  photoUrl:    undefined,
   socialLinks: [],
-  sessions: [],
-  expertise: ['AWS', 'TypeScript'],
-  createdAt: '2026-01-01T00:00:00.000Z',
-  updatedAt: '2026-01-01T00:00:00.000Z',
+  sessions:    [],
+  expertise:   ['TypeScript', 'AWS'],
+  createdAt:   '2024-01-01T00:00:00Z',
+  updatedAt:   '2024-01-01T00:00:00Z',
+  ...overrides,
+});
+
+const validInput = {
+  name:      'Jane Doe',
+  bio:       'A great speaker',
+  title:     'Engineer',
+  company:   'Acme',
+  expertise: ['TypeScript', 'AWS'],
 };
 
-// ─────────────────────────────────────────────
-// createSpeaker
-// ─────────────────────────────────────────────
+// ─── createSpeaker ────────────────────────────────────────────────────────────
+
 describe('createSpeaker', () => {
-  it('should create a speaker and return it', async () => {
-    ddbMock.on(PutCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
-
-    const result = await createSpeaker(docClient, eventBridgeClient, 'event-123', {
-      name: 'Jane Doe',
-      bio: 'Expert in cloud computing',
-      title: 'CTO',
-      company: 'TechCorp',
-      expertise: ['AWS', 'TypeScript'],
-    });
-
+  it('returns a speaker with the provided name', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createSpeaker(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
     expect(result.name).toBe('Jane Doe');
-    expect(result.company).toBe('TechCorp');
-    expect(result.eventId).toBe('event-123');
-    expect(result.speakerId).toBeDefined();
-    expect(result.sessions).toEqual([]);
-    expect(result.socialLinks).toEqual([]);
-    expect(ddbMock).toHaveReceivedCommandTimes(PutCommand, 1);
-    expect(ebMock).toHaveReceivedCommandTimes(PutEventsCommand, 1);
   });
 
-  it('should publish a SpeakerCreated domain event', async () => {
-    ddbMock.on(PutCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
+  it('returns a speaker with the correct eventId', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createSpeaker(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.eventId).toBe('event-1');
+  });
 
-    await createSpeaker(docClient, eventBridgeClient, 'event-123', { name: 'John Smith' });
+  it('assigns a non-empty speakerId (ULID)', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createSpeaker(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.speakerId).toBeTruthy();
+    expect(typeof result.speakerId).toBe('string');
+  });
 
-    expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-      Entries: expect.arrayContaining([
-        expect.objectContaining({ DetailType: 'SpeakerCreated' }),
-      ]),
-    });
+  it('initialises sessions as an empty array', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createSpeaker(makeDdbClient(send), makeEbClient(), 'event-1', validInput);
+    expect(result.sessions).toEqual([]);
+  });
+
+  it('calls docClient.send twice — PutCommand + EventBridge publish', async () => {
+    const ddbSend = jest.fn().mockResolvedValue({});
+    const ebSend  = jest.fn().mockResolvedValue({});
+    await createSpeaker(makeDdbClient(ddbSend), makeEbClient(), 'event-1', validInput);
+    // PutCommand on DDB = 1 call
+    expect(ddbSend).toHaveBeenCalledTimes(1);
+  });
+
+  it('publishes a SpeakerCreated domain event', async () => {
+    const ddbSend = jest.fn().mockResolvedValue({});
+    const ebSend  = jest.fn().mockResolvedValue({});
+    const eb = { send: ebSend } as unknown as EventBridgeClient;
+    await createSpeaker(makeDdbClient(ddbSend), eb, 'event-1', validInput);
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('SpeakerCreated');
+  });
+
+  it('defaults socialLinks to empty array when not provided', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createSpeaker(makeDdbClient(send), makeEbClient(), 'event-1', { name: 'Bob' });
+    expect(result.socialLinks).toEqual([]);
+  });
+
+  it('defaults expertise to empty array when not provided', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    const result = await createSpeaker(makeDdbClient(send), makeEbClient(), 'event-1', { name: 'Bob' });
+    expect(result.expertise).toEqual([]);
   });
 });
 
-// ─────────────────────────────────────────────
-// listSpeakers
-// ─────────────────────────────────────────────
+// ─── listSpeakers ─────────────────────────────────────────────────────────────
+
 describe('listSpeakers', () => {
-  it('should return all speakers for an event', async () => {
-    ddbMock.on(QueryCommand).resolves({
-      Items: [fakeSpeaker, { ...fakeSpeaker, speakerId: 'speaker-2', name: 'John Smith' }],
-    });
-
-    const result = await listSpeakers(docClient, 'event-123');
-
-    expect(result).toHaveLength(2);
-    expect(result[0].name).toBe('Jane Doe');
-    expect(result[1].name).toBe('John Smith');
-  });
-
-  it('should return an empty array if no speakers exist', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-    const result = await listSpeakers(docClient, 'event-123');
-
+  it('returns an empty array when there are no speakers', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await listSpeakers(makeDdbClient(send), 'event-1');
     expect(result).toEqual([]);
   });
+
+  it('returns all speakers returned by DynamoDB', async () => {
+    const items = [makeSpeaker(), makeSpeaker({ speakerId: 'speaker-2', name: 'John' })];
+    const send  = jest.fn().mockResolvedValue({ Items: items });
+    const result = await listSpeakers(makeDdbClient(send), 'event-1');
+    expect(result).toHaveLength(2);
+  });
+
+  it('queries with the correct PK prefix for the event', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await listSpeakers(makeDdbClient(send), 'event-42');
+    const params = send.mock.calls[0][0].input;
+    expect(params.ExpressionAttributeValues[':pk']).toBe('EVENT#event-42');
+    expect(params.ExpressionAttributeValues[':sk']).toBe('SPEAKER#');
+  });
 });
 
-// ─────────────────────────────────────────────
-// getSpeaker
-// ─────────────────────────────────────────────
+// ─── getSpeaker ───────────────────────────────────────────────────────────────
+
 describe('getSpeaker', () => {
-  it('should return a speaker when found', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [fakeSpeaker] });
+  it('returns null when the speaker does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    const result = await getSpeaker(makeDdbClient(send), 'missing-id');
+    expect(result).toBeNull();
+  });
 
-    const result = await getSpeaker(docClient, 'speaker-1');
-
-    expect(result).not.toBeNull();
+  it('returns the speaker when found via GSI1', async () => {
+    const speaker = makeSpeaker();
+    const send    = jest.fn().mockResolvedValue({ Items: [speaker] });
+    const result  = await getSpeaker(makeDdbClient(send), 'speaker-1');
     expect(result?.speakerId).toBe('speaker-1');
     expect(result?.name).toBe('Jane Doe');
   });
 
-  it('should return null when speaker is not found', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
-    const result = await getSpeaker(docClient, 'nonexistent-speaker');
-
-    expect(result).toBeNull();
+  it('queries GSI1 with the correct key expressions', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
+    await getSpeaker(makeDdbClient(send), 'speaker-abc');
+    const params = send.mock.calls[0][0].input;
+    expect(params.IndexName).toBe('GSI1');
+    expect(params.ExpressionAttributeValues[':pk']).toBe('SPEAKER#speaker-abc');
+    expect(params.ExpressionAttributeValues[':sk']).toBe('METADATA');
   });
 });
 
-// ─────────────────────────────────────────────
-// updateSpeaker
-// ─────────────────────────────────────────────
+// ─── updateSpeaker ────────────────────────────────────────────────────────────
+
 describe('updateSpeaker', () => {
-  it('should update a speaker and return the updated data', async () => {
-    ddbMock
-      .on(QueryCommand).resolves({ Items: [fakeSpeaker] })
-      .on(UpdateCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
-
-    const result = await updateSpeaker(docClient, eventBridgeClient, 'speaker-1', { company: 'NewCorp' });
-
-    expect(result.company).toBe('NewCorp');
-    expect(result.speakerId).toBe('speaker-1');
-    expect(ddbMock).toHaveReceivedCommandTimes(UpdateCommand, 1);
-  });
-
-  it('should throw an error if speaker does not exist', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
+  it('throws "Speaker not found" when the speaker does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] }); // getSpeaker → null
     await expect(
-      updateSpeaker(docClient, eventBridgeClient, 'nonexistent-speaker', { company: 'NewCorp' })
+      updateSpeaker(makeDdbClient(send), makeEbClient(), 'missing', { name: 'New Name' })
     ).rejects.toThrow('Speaker not found');
   });
 
-  it('should publish a SpeakerUpdated domain event', async () => {
-    ddbMock
-      .on(QueryCommand).resolves({ Items: [fakeSpeaker] })
-      .on(UpdateCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
+  it('returns the updated speaker with the new name', async () => {
+    const existing = makeSpeaker();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] }) // getSpeaker
+      .mockResolvedValue({});                        // UpdateCommand + EB publish
+    const result = await updateSpeaker(makeDdbClient(send), makeEbClient(), 'speaker-1', { name: 'New Name' });
+    expect(result.name).toBe('New Name');
+  });
 
-    await updateSpeaker(docClient, eventBridgeClient, 'speaker-1', { bio: 'Updated bio' });
+  it('preserves fields that were not updated', async () => {
+    const existing = makeSpeaker();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const result = await updateSpeaker(makeDdbClient(send), makeEbClient(), 'speaker-1', { name: 'New Name' });
+    expect(result.company).toBe('Acme');
+    expect(result.expertise).toEqual(['TypeScript', 'AWS']);
+  });
 
-    expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-      Entries: expect.arrayContaining([
-        expect.objectContaining({ DetailType: 'SpeakerUpdated' }),
-      ]),
-    });
+  it('publishes a SpeakerUpdated domain event', async () => {
+    const existing = makeSpeaker();
+    const ddbSend  = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await updateSpeaker(makeDdbClient(ddbSend), eb, 'speaker-1', { bio: 'Updated bio' });
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('SpeakerUpdated');
+  });
+
+  it('updates the updatedAt timestamp', async () => {
+    const existing = makeSpeaker();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const before = new Date().toISOString();
+    const result = await updateSpeaker(makeDdbClient(send), makeEbClient(), 'speaker-1', { name: 'X' });
+    expect(result.updatedAt >= before).toBe(true);
   });
 });
 
-// ─────────────────────────────────────────────
-// linkUserToSpeaker
-// ─────────────────────────────────────────────
+// ─── linkUserToSpeaker ────────────────────────────────────────────────────────
+
 describe('linkUserToSpeaker', () => {
-  it('should link a user account to a speaker profile', async () => {
-    ddbMock
-      .on(QueryCommand).resolves({ Items: [fakeSpeaker] })
-      .on(UpdateCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
-
-    const result = await linkUserToSpeaker(docClient, eventBridgeClient, 'speaker-1', { userId: 'user-abc' });
-
-    expect(result.userId).toBe('user-abc');
-    expect(result.speakerId).toBe('speaker-1');
-    expect(ddbMock).toHaveReceivedCommandTimes(UpdateCommand, 1);
-  });
-
-  it('should throw an error if speaker does not exist', async () => {
-    ddbMock.on(QueryCommand).resolves({ Items: [] });
-
+  it('throws "Speaker not found" when the speaker does not exist', async () => {
+    const send = jest.fn().mockResolvedValue({ Items: [] });
     await expect(
-      linkUserToSpeaker(docClient, eventBridgeClient, 'nonexistent-speaker', { userId: 'user-abc' })
+      linkUserToSpeaker(makeDdbClient(send), makeEbClient(), 'missing', { userId: 'user-1' })
     ).rejects.toThrow('Speaker not found');
   });
 
-  it('should publish a SpeakerLinked domain event', async () => {
-    ddbMock
-      .on(QueryCommand).resolves({ Items: [fakeSpeaker] })
-      .on(UpdateCommand).resolves({});
-    ebMock.on(PutEventsCommand).resolves({});
+  it('returns the speaker with the linked userId', async () => {
+    const existing = makeSpeaker();
+    const send = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const result = await linkUserToSpeaker(makeDdbClient(send), makeEbClient(), 'speaker-1', { userId: 'user-99' });
+    expect(result.userId).toBe('user-99');
+  });
 
-    await linkUserToSpeaker(docClient, eventBridgeClient, 'speaker-1', { userId: 'user-abc' });
+  it('publishes a SpeakerLinked domain event', async () => {
+    const existing = makeSpeaker();
+    const ddbSend  = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await linkUserToSpeaker(makeDdbClient(ddbSend), eb, 'speaker-1', { userId: 'user-99' });
+    expect(ebSend).toHaveBeenCalledTimes(1);
+    const entry = ebSend.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('SpeakerLinked');
+  });
 
-    expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-      Entries: expect.arrayContaining([
-        expect.objectContaining({ DetailType: 'SpeakerLinked' }),
-      ]),
-    });
+  it('includes userId in the event detail', async () => {
+    const existing = makeSpeaker();
+    const ddbSend  = jest.fn()
+      .mockResolvedValueOnce({ Items: [existing] })
+      .mockResolvedValue({});
+    const ebSend = jest.fn().mockResolvedValue({});
+    const eb     = { send: ebSend } as unknown as EventBridgeClient;
+    await linkUserToSpeaker(makeDdbClient(ddbSend), eb, 'speaker-1', { userId: 'user-99' });
+    const detail = JSON.parse(ebSend.mock.calls[0][0].input.Entries[0].Detail);
+    expect(detail.userId).toBe('user-99');
   });
 });

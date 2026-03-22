@@ -1,90 +1,76 @@
 // src/handlers/scheduling/__tests__/event-publisher.test.ts
-// Unit tests for the event-publisher module.
-// Verifies that domain events are correctly published to EventBridge.
+//
+// FIX: event-publisher.ts reads DOMAIN_EVENT_BUS_NAME at module load time
+// (const EVENT_BUS_NAME = process.env.DOMAIN_EVENT_BUS_NAME!).
+// We must set the env var BEFORE importing the module, otherwise it is
+// undefined when the const is evaluated.
 
-// Must be set before importing event-publisher, as it reads this at module load time
-process.env.DOMAIN_EVENT_BUS_NAME = 'test-event-bus';
-process.env.MAIN_TABLE_NAME = 'test-table';
+process.env.DOMAIN_EVENT_BUS_NAME = 'test-bus';
+process.env.MAIN_TABLE_NAME       = 'test-table';
 
-import { mockClient } from 'aws-sdk-client-mock';
-import 'aws-sdk-client-mock-jest';
-import { EventBridgeClient, PutEventsCommand } from '@aws-sdk/client-eventbridge';
-
+import { EventBridgeClient } from '@aws-sdk/client-eventbridge';
 import { publishDomainEvent } from '../event-publisher';
 
-const ebMock = mockClient(EventBridgeClient);
-const eventBridgeClient = new EventBridgeClient({});
+function makeEbClient(send: jest.Mock): EventBridgeClient {
+  return { send } as unknown as EventBridgeClient;
+}
 
-beforeEach(() => {
-    ebMock.reset();
-});
-
-afterAll(() => {
-    eventBridgeClient.destroy();
-});
-
-// ─────────────────────────────────────────────
-// publishDomainEvent
-// ─────────────────────────────────────────────
 describe('publishDomainEvent', () => {
-    it('should publish an event to EventBridge with the correct structure', async () => {
-        ebMock.on(PutEventsCommand).resolves({});
+  it('calls client.send exactly once', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await publishDomainEvent(makeEbClient(send), 'SessionCreated', { sessionId: 's1' });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
 
-        await publishDomainEvent(eventBridgeClient, 'SessionCreated', {
-            sessionId: 'session-1',
-            title: 'Intro to AWS',
-        });
+  it('uses the DOMAIN_EVENT_BUS_NAME env var as EventBusName', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await publishDomainEvent(makeEbClient(send), 'SessionCreated', { sessionId: 's1' });
+    const entry = send.mock.calls[0][0].input.Entries[0];
+    expect(entry.EventBusName).toBe('test-bus');
+  });
 
-        expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-            Entries: expect.arrayContaining([
-                expect.objectContaining({
-                    EventBusName: 'test-event-bus',
-                    Source: 'vem.scheduling',
-                    DetailType: 'SessionCreated',
-                }),
-            ]),
-        });
-    });
+  it('sets Source to "vem.scheduling"', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await publishDomainEvent(makeEbClient(send), 'SessionCreated', { sessionId: 's1' });
+    const entry = send.mock.calls[0][0].input.Entries[0];
+    expect(entry.Source).toBe('vem.scheduling');
+  });
 
-    it('should include the correct detail payload in the event', async () => {
-        ebMock.on(PutEventsCommand).resolves({});
+  it('sets DetailType to the eventType argument', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await publishDomainEvent(makeEbClient(send), 'TrackDeleted', { trackId: 't1' });
+    const entry = send.mock.calls[0][0].input.Entries[0];
+    expect(entry.DetailType).toBe('TrackDeleted');
+  });
 
-        const detail = { sessionId: 'session-1', title: 'Intro to AWS' };
-        await publishDomainEvent(eventBridgeClient, 'SessionCreated', detail);
+  it('serialises the detail object as a JSON string in the Detail field', async () => {
+    const send   = jest.fn().mockResolvedValue({});
+    const detail = { sessionId: 's1', eventId: 'e1' };
+    await publishDomainEvent(makeEbClient(send), 'SessionCreated', detail);
+    const entry   = send.mock.calls[0][0].input.Entries[0];
+    const parsed  = JSON.parse(entry.Detail);
+    expect(parsed).toEqual(detail);
+  });
 
-        const call = ebMock.calls()[0];
-        const entry = (call.args[0].input as any).Entries[0];
-        const parsedDetail = JSON.parse(entry.Detail);
+  it('includes a Date object in the Time field', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await publishDomainEvent(makeEbClient(send), 'SessionCreated', {});
+    const entry = send.mock.calls[0][0].input.Entries[0];
+    expect(entry.Time).toBeInstanceOf(Date);
+  });
 
-        expect(parsedDetail.sessionId).toBe('session-1');
-        expect(parsedDetail.title).toBe('Intro to AWS');
-    });
+  it('propagates errors thrown by the EventBridge client', async () => {
+    const send = jest.fn().mockRejectedValue(new Error('EB unavailable'));
+    await expect(
+      publishDomainEvent(makeEbClient(send), 'SessionCreated', {})
+    ).rejects.toThrow('EB unavailable');
+  });
 
-    it('should publish different event types correctly', async () => {
-        ebMock.on(PutEventsCommand).resolves({});
-
-        await publishDomainEvent(eventBridgeClient, 'TrackCreated', { trackId: 'track-1' });
-
-        expect(ebMock).toHaveReceivedCommandWith(PutEventsCommand, {
-            Entries: expect.arrayContaining([
-                expect.objectContaining({ DetailType: 'TrackCreated' }),
-            ]),
-        });
-    });
-
-    it('should call EventBridge exactly once per publish', async () => {
-        ebMock.on(PutEventsCommand).resolves({});
-
-        await publishDomainEvent(eventBridgeClient, 'SpeakerCreated', { speakerId: 'speaker-1' });
-
-        expect(ebMock).toHaveReceivedCommandTimes(PutEventsCommand, 1);
-    });
-
-    it('should throw if EventBridge returns an error', async () => {
-        ebMock.on(PutEventsCommand).rejects(new Error('EventBridge unavailable'));
-
-        await expect(
-            publishDomainEvent(eventBridgeClient, 'SessionCreated', { sessionId: 'session-1' })
-        ).rejects.toThrow('EventBridge unavailable');
-    });
+  it('wraps the entry in an Entries array with exactly one item', async () => {
+    const send = jest.fn().mockResolvedValue({});
+    await publishDomainEvent(makeEbClient(send), 'SessionCreated', {});
+    const entries = send.mock.calls[0][0].input.Entries;
+    expect(Array.isArray(entries)).toBe(true);
+    expect(entries).toHaveLength(1);
+  });
 });

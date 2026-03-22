@@ -64,6 +64,8 @@ const eventsStack = new EventsStack(app, `VEM-${environment}-Events`, {
   env,
   environment: environment as "development" | "staging" | "production",
   mainTableStreamArn: dataStack.mainTable.tableStreamArn!,
+  mainTableName: dataStack.mainTable.tableName,
+  mainTable: dataStack.mainTable,
   description: "Event-driven architecture: EventBridge, SQS, SNS",
   tags,
 });

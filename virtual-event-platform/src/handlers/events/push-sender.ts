@@ -523,7 +523,7 @@ async function deactivateDevice(registration: DeviceRegistration): Promise<void>
         ':now': new Date().toISOString(),
       },
     })
-  ).catch((err) => console.error('Failed to deactivate device:', err));
+  ).catch((err: unknown) => console.error('Failed to deactivate device:', err));
 
   // Also disable in SNS to stop billing
   await snsClient.send(
@@ -531,7 +531,7 @@ async function deactivateDevice(registration: DeviceRegistration): Promise<void>
       EndpointArn: registration.snsEndpointArn,
       Attributes: { Enabled: 'false' },
     })
-  ).catch((err) => console.warn('Could not disable SNS endpoint:', err));
+  ).catch((err: unknown) => console.warn('Could not disable SNS endpoint:', err));
 }
 
 // DYNAMO ACCESSORS

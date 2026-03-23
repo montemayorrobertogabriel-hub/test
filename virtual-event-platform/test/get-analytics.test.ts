@@ -1,3 +1,4 @@
+/// <reference types="jest" />
 import {
   DynamoDBDocumentClient,
   GetCommand,
@@ -5,17 +6,13 @@ import {
 } from '@aws-sdk/lib-dynamodb';
 import { mockClient } from 'aws-sdk-client-mock';
 import 'aws-sdk-client-mock-jest';
-import type { APIGatewayProxyHandlerV2 } from 'aws-lambda';
+import { handler } from '../src/handlers/analytics/get-analytics';
  
 const ddbMock = mockClient(DynamoDBDocumentClient);
  
 process.env.MAIN_TABLE_NAME = 'test-table';
  
- 
-const { handler } = require('../src/handlers/analytics/get-analytics') as { handler: APIGatewayProxyHandlerV2 };
- 
-// Mock Data 
- 
+
 const mockEventSummary = {
   eventId: 'event-123',
   registration: { totalRegistrations: 100, ticketsSold: {}, registrationsByDay: [], abandonmentRate: 5 },
@@ -54,17 +51,17 @@ function buildEvent(path: string) {
   } as any;
 }
  
+
 // UNIT TESTS
 
 describe('UNIT TESTS - get-analytics.ts', () => {
  
   beforeEach(() => ddbMock.reset());
  
-  // getEventAnalytics 
+  //  getEventAnalytics 
   describe('getEventAnalytics - GET /analytics/events/:eventId', () => {
  
-    // Confirms the happy path — when a pre-built summary exists,
-    // it is returned immediately without doing extra calculations.
+
     test('✅ returns pre-aggregated event summary directly from DynamoDB', async () => {
       ddbMock.on(GetCommand).resolves({ Item: mockEventSummary });
  
@@ -77,9 +74,7 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(body.revenue.grossRevenue).toBe(5000);
     });
  
-    // When no summary exists, the code queries raw data and builds
-    // the analytics from scratch. This test verifies that calculation
-    // is correct — especially checkInRate, grossRevenue, and netRevenue.
+
     test('✅ GSI fallback correctly calculates checkInRate, revenue and refunds', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [
@@ -96,14 +91,13 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(response.statusCode).toBe(200);
       expect(body.registration.totalRegistrations).toBe(2);
       expect(body.attendance.checkedIn).toBe(1);
-      expect(body.attendance.checkInRate).toBe(50);   // 1 out of 2 checked in
+      expect(body.attendance.checkInRate).toBe(50);
       expect(body.revenue.grossRevenue).toBe(100);
       expect(body.revenue.refunds).toBe(10);
-      expect(body.revenue.netRevenue).toBe(90);       // gross minus refunds
+      expect(body.revenue.netRevenue).toBe(90);
     });
  
-    // Protects against a divide-by-zero crash. If no one registered,
-    // checkInRate must return 0 — not crash the Lambda with an error.
+
     test('✅ checkInRate safely returns 0 when there are no registrations', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [
@@ -113,11 +107,10 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       const response = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
       const body = JSON.parse(response.body);
  
-      expect(body.attendance.checkInRate).toBe(0); // no crash, just 0
+      expect(body.attendance.checkInRate).toBe(0);
     });
  
-    // Protects against a divide-by-zero crash when calculating average
-    // lead score. If there are no leads, avgLeadScore must return 0.
+
     test('✅ avgLeadScore safely returns 0 when there are no leads', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [
@@ -128,11 +121,10 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       const body = JSON.parse(response.body);
  
       expect(body.leads.totalLeads).toBe(0);
-      expect(body.leads.avgLeadScore).toBe(0); // no crash, just 0
+      expect(body.leads.avgLeadScore).toBe(0);
     });
  
-    // Confirms the correct error response when an event ID does not
-    // exist in DynamoDB — both the status code and error message must match.
+
     test('❌ returns 404 with correct error message when event not found', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [] });
@@ -143,13 +135,58 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(JSON.parse(response.body).error).toBe('Event analytics not found');
     });
  
+    test('✅ grossRevenue and netRevenue are 0 when no revenue items exist', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: undefined });
+      ddbMock.on(QueryCommand).resolves({ Items: [
+        { entityType: 'REGISTRATION', visitorId: 'u1', eventId: 'event-123' },
+      ]});
+ 
+      const response = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
+      const body = JSON.parse(response.body);
+ 
+      expect(body.revenue.grossRevenue).toBe(0);
+      expect(body.revenue.netRevenue).toBe(0);
+      expect(body.revenue.refunds).toBe(0);
+    });
+ 
+    test('✅ grossRevenue is 0 when only REFUND items exist with no PAYMENT items', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: undefined });
+      ddbMock.on(QueryCommand).resolves({ Items: [
+        { entityType: 'REVENUE', type: 'REFUND', amount: 50, eventId: 'event-123' },
+        { entityType: 'REVENUE', type: 'REFUND', amount: 50, eventId: 'event-123' },
+      ]});
+ 
+      const response = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
+      const body = JSON.parse(response.body);
+ 
+      expect(body.revenue.grossRevenue).toBe(0);
+      expect(body.revenue.refunds).toBe(100);
+      expect(body.revenue.netRevenue).toBe(-100);
+    });
+ 
+    test('✅ checkInRate is exactly 100 when all registrations checked in', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: undefined });
+      ddbMock.on(QueryCommand).resolves({ Items: [
+        { entityType: 'REGISTRATION', visitorId: 'u1', eventId: 'event-123' },
+        { entityType: 'REGISTRATION', visitorId: 'u2', eventId: 'event-123' },
+        { entityType: 'CHECKIN', visitorId: 'u1', eventId: 'event-123' },
+        { entityType: 'CHECKIN', visitorId: 'u2', eventId: 'event-123' },
+      ]});
+ 
+      const response = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
+      const body = JSON.parse(response.body);
+ 
+      expect(body.attendance.checkInRate).toBe(100);
+      expect(body.attendance.checkedIn).toBe(2);
+      expect(body.registration.totalRegistrations).toBe(2);
+    });
+ 
   });
  
   // getSessionAnalytics 
   describe('getSessionAnalytics - GET /analytics/sessions/:sessionId', () => {
  
-    // Confirms the happy path for sessions 
-    // pre-aggregated summary is returned directly.
+
     test('✅ returns pre-aggregated session summary directly from DynamoDB', async () => {
       ddbMock.on(GetCommand).resolves({ Item: mockSessionSummary });
  
@@ -162,8 +199,7 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(body.engagement.totalChatMessages).toBe(100);
     });
  
-    // Verifies that when no summary exists, the GSI fallback correctly
-    // calculates avgWatchDuration and counts different interaction types.
+
     test('✅ GSI fallback correctly calculates avgWatchDuration and engagement counts', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [
@@ -179,14 +215,13 @@ describe('UNIT TESTS - get-analytics.ts', () => {
  
       expect(response.statusCode).toBe(200);
       expect(body.attendance.attended).toBe(2);
-      expect(body.attendance.avgWatchDuration).toBe(50); // (60+40)/2
+      expect(body.attendance.avgWatchDuration).toBe(50);
       expect(body.engagement.totalChatMessages).toBe(1);
       expect(body.engagement.totalQuestionsAsked).toBe(1);
       expect(body.engagement.contentDownloads).toBe(1);
     });
  
-    // Protects against divide-by-zero when calculating avgWatchDuration.
-    // If no one attended the session, it must return 0 — not crash.
+
     test('✅ avgWatchDuration safely returns 0 when no one attended', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [
@@ -197,10 +232,10 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       const body = JSON.parse(response.body);
  
       expect(body.attendance.attended).toBe(0);
-      expect(body.attendance.avgWatchDuration).toBe(0); // no crash, just 0
+      expect(body.attendance.avgWatchDuration).toBe(0);
     });
  
-    // Confirms 404 is returned with the correct message for a missing session.
+
     test('❌ returns 404 with correct error message when session not found', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [] });
@@ -211,13 +246,40 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(JSON.parse(response.body).error).toBe('Session analytics not found');
     });
  
+    test('✅ avgWatchDuration equals single attendee duration when only 1 person attended', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: undefined });
+      ddbMock.on(QueryCommand).resolves({ Items: [
+        { entityType: 'SESSION_ATTENDANCE', duration: 75, eventId: 'event-123' },
+      ]});
+ 
+      const response = await handler(buildEvent('/analytics/sessions/session-123'), {} as any, {} as any) as any;
+      const body = JSON.parse(response.body);
+ 
+      expect(body.attendance.attended).toBe(1);
+      expect(body.attendance.avgWatchDuration).toBe(75);
+    });
+ 
+    test('✅ all session engagement counts return 0 when no engagement items exist', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: undefined });
+      ddbMock.on(QueryCommand).resolves({ Items: [
+        { entityType: 'SESSION_ATTENDANCE', duration: 60, eventId: 'event-123' },
+      ]});
+ 
+      const response = await handler(buildEvent('/analytics/sessions/session-123'), {} as any, {} as any) as any;
+      const body = JSON.parse(response.body);
+ 
+      expect(body.engagement.totalChatMessages).toBe(0);
+      expect(body.engagement.totalQuestionsAsked).toBe(0);
+      expect(body.engagement.contentDownloads).toBe(0);
+    });
+ 
   });
  
-  // getBoothAnalytics
+  //  getBoothAnalytics 
+
   describe('getBoothAnalytics - GET /analytics/booths/:boothId', () => {
  
-    // Confirms the happy path for booths —
-    // pre-aggregated summary is returned directly.
+
     test('✅ returns pre-aggregated booth summary directly from DynamoDB', async () => {
       ddbMock.on(GetCommand).resolves({ Item: mockBoothSummary });
  
@@ -230,8 +292,7 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(body.leadsGenerated).toBe(25);
     });
  
-    // Verifies the GSI fallback correctly counts booth visits,
-    // unique visitors, chat sessions, leads and downloads from raw items.
+
     test('✅ GSI fallback correctly builds all booth metrics from raw items', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [
@@ -247,14 +308,13 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(response.statusCode).toBe(200);
       expect(body.totalVisits).toBe(2);
       expect(body.uniqueVisitors).toBe(2);
-      expect(body.avgVisitDuration).toBe(8);  // (10+6)/2
-      expect(body.chatSessions).toBe(1);       // only u1 had chat
+      expect(body.avgVisitDuration).toBe(8);
+      expect(body.chatSessions).toBe(1);
       expect(body.leadsGenerated).toBe(1);
       expect(body.contentDownloads).toBe(1);
     });
  
-    // Protects against divide-by-zero when calculating avgVisitDuration.
-    // If a booth had no visits, it must return 0 — not crash.
+
     test('✅ avgVisitDuration safely returns 0 when booth has no visits', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [
@@ -265,10 +325,10 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       const body = JSON.parse(response.body);
  
       expect(body.totalVisits).toBe(0);
-      expect(body.avgVisitDuration).toBe(0); // no crash, just 0
+      expect(body.avgVisitDuration).toBe(0);
     });
  
-    // Confirms 404 is returned with the correct message for a missing booth.
+
     test('❌ returns 404 with correct error message when booth not found', async () => {
       ddbMock.on(GetCommand).resolves({ Item: undefined });
       ddbMock.on(QueryCommand).resolves({ Items: [] });
@@ -279,18 +339,31 @@ describe('UNIT TESTS - get-analytics.ts', () => {
       expect(JSON.parse(response.body).error).toBe('Booth analytics not found');
     });
  
+    test('✅ avgVisitDuration equals single visit duration when only 1 visit exists', async () => {
+      ddbMock.on(GetCommand).resolves({ Item: undefined });
+      ddbMock.on(QueryCommand).resolves({ Items: [
+        { entityType: 'BOOTH_VISIT', visitorId: 'u1', duration: 15, hadChat: false, eventId: 'event-123' },
+      ]});
+ 
+      const response = await handler(buildEvent('/analytics/booths/booth-123'), {} as any, {} as any) as any;
+      const body = JSON.parse(response.body);
+ 
+      expect(body.totalVisits).toBe(1);
+      expect(body.avgVisitDuration).toBe(15);
+    });
+ 
   });
  
 });
  
+
 // INTEGRATION TESTS
 
 describe('INTEGRATION TESTS - get-analytics.ts', () => {
  
   beforeEach(() => ddbMock.reset());
  
-  // Ensures the event analytics response shape is complete.
-  // If any group is missing, the dashboard or frontend will break.
+
   test('✅ event analytics response contains all 7 required metric groups', async () => {
     ddbMock.on(GetCommand).resolves({ Item: mockEventSummary });
  
@@ -306,8 +379,7 @@ describe('INTEGRATION TESTS - get-analytics.ts', () => {
     expect(body).toHaveProperty('lastUpdated');
   });
  
-  // The Set is used to count unique visitors by visitor ID.
-  // This test ensures the same visitor visiting twice only counts as 1 unique visitor.
+
   test('✅ unique visitors counted correctly — same visitor visiting twice = 1 unique', async () => {
     ddbMock.on(GetCommand).resolves({ Item: undefined });
     ddbMock.on(QueryCommand).resolves({ Items: [
@@ -319,45 +391,42 @@ describe('INTEGRATION TESTS - get-analytics.ts', () => {
     const response = await handler(buildEvent('/analytics/booths/booth-123'), {} as any, {} as any) as any;
     const body = JSON.parse(response.body);
  
-    expect(body.totalVisits).toBe(3);    // 3 total visits recorded
-    expect(body.uniqueVisitors).toBe(2); // but only 2 different people
+    expect(body.totalVisits).toBe(3);
+    expect(body.uniqueVisitors).toBe(2);
   });
  
-  // The qualified leads threshold is score >= 50.
-  // This test checks the exact boundary — score 50 must qualify, score 49 must not.
+
   test('✅ qualified leads boundary — score 50 qualifies, score 49 does not', async () => {
     ddbMock.on(GetCommand).resolves({ Item: undefined });
     ddbMock.on(QueryCommand).resolves({ Items: [
-      { entityType: 'LEAD', score: 80, eventId: 'event-123' },  // qualified
-      { entityType: 'LEAD', score: 50, eventId: 'event-123' },  // qualified (exact boundary)
-      { entityType: 'LEAD', score: 49, eventId: 'event-123' },  // NOT qualified
-      { entityType: 'LEAD', score: 30, eventId: 'event-123' },  // NOT qualified
+      { entityType: 'LEAD', score: 80, eventId: 'event-123' },
+      { entityType: 'LEAD', score: 50, eventId: 'event-123' },
+      { entityType: 'LEAD', score: 49, eventId: 'event-123' },
+      { entityType: 'LEAD', score: 30, eventId: 'event-123' },
     ]});
  
     const response = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
     const body = JSON.parse(response.body);
  
     expect(body.leads.totalLeads).toBe(4);
-    expect(body.leads.qualifiedLeads).toBe(2);         // only 80 and 50
-    expect(body.leads.avgLeadScore).toBe(52);          // Math.round((80+50+49+30)/4)
+    expect(body.leads.qualifiedLeads).toBe(2);
+    expect(body.leads.avgLeadScore).toBe(52);
   });
  
-  // The pre-aggregated summary should always win over GSI raw data.
-  // This ensures the code never does unnecessary extra DB queries when a summary exists.
+
   test('✅ pre-aggregated summary takes priority — GSI query is never called', async () => {
     ddbMock.on(GetCommand).resolves({ Item: mockBoothSummary });
-    ddbMock.on(QueryCommand).resolves({ Items: [] }); // should never be reached
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
  
     const response = await handler(buildEvent('/analytics/booths/booth-123'), {} as any, {} as any) as any;
     const body = JSON.parse(response.body);
  
-    expect(body.totalVisits).toBe(200);   // summary value not raw
-    expect(body.leadsGenerated).toBe(25); // summary value not raw
-    expect(ddbMock.commandCalls(QueryCommand).length).toBe(0); // GSI never called
+    expect(body.totalVisits).toBe(200);
+    expect(body.leadsGenerated).toBe(25);
+    expect(ddbMock.commandCalls(QueryCommand).length).toBe(0);
   });
  
-  // Verifies that avgWatchDuration is calculated as a proper average.
-  // Getting the math wrong here would show incorrect session performance data.
+
   test('✅ avgWatchDuration is the correct average of all attendee durations', async () => {
     ddbMock.on(GetCommand).resolves({ Item: undefined });
     ddbMock.on(QueryCommand).resolves({ Items: [
@@ -370,11 +439,10 @@ describe('INTEGRATION TESTS - get-analytics.ts', () => {
     const body = JSON.parse(response.body);
  
     expect(body.attendance.attended).toBe(3);
-    expect(body.attendance.avgWatchDuration).toBe(60); // (30+60+90)/3 = 60
+    expect(body.attendance.avgWatchDuration).toBe(60);
   });
  
-  // All API responses must include CORS headers so the frontend
-  // can call this Lambda from the browser without being blocked.
+
   test('✅ all responses include correct CORS and Content-Type headers', async () => {
     ddbMock.on(GetCommand).resolves({ Item: mockEventSummary });
  
@@ -385,8 +453,7 @@ describe('INTEGRATION TESTS - get-analytics.ts', () => {
     expect(response.headers['Access-Control-Allow-Headers']).toBe('Content-Type,Authorization');
   });
  
-  // Confirms all 3 routes work independently without interfering with each other.
-  // Each route should return its own correct data and IDs.
+
   test('✅ all three routes work correctly and return the right IDs in sequence', async () => {
     ddbMock.on(GetCommand)
       .resolvesOnce({ Item: mockEventSummary })
@@ -406,13 +473,77 @@ describe('INTEGRATION TESTS - get-analytics.ts', () => {
     expect(JSON.parse(boothRes.body).boothId).toBe('booth-123');
   });
  
-  // Any URL that doesn't match the 3 known routes must return 404.
-  // Without this, unknown paths could silently pass or cause unexpected behavior.
+
   test('✅ unknown route returns 404 Not Found', async () => {
     const response = await handler(buildEvent('/analytics/unknown-resource'), {} as any, {} as any) as any;
  
     expect(response.statusCode).toBe(404);
     expect(JSON.parse(response.body).error).toBe('Not found');
+  });
+ 
+  test('✅ returns 500 when DynamoDB throws an unexpected error', async () => {
+    ddbMock.on(GetCommand).rejects(new Error('DynamoDB connection failed'));
+ 
+    const response = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
+ 
+    expect(response.statusCode).toBe(500);
+    expect(JSON.parse(response.body).error).toBe('Internal server error');
+  });
+ 
+  test('✅ all 3 routes return 404 when their respective IDs do not exist', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: undefined });
+    ddbMock.on(QueryCommand).resolves({ Items: [] });
+ 
+    const eventRes = await handler(buildEvent('/analytics/events/missing'), {} as any, {} as any) as any;
+    const sessionRes = await handler(buildEvent('/analytics/sessions/missing'), {} as any, {} as any) as any;
+    const boothRes = await handler(buildEvent('/analytics/booths/missing'), {} as any, {} as any) as any;
+ 
+    expect(eventRes.statusCode).toBe(404);
+    expect(sessionRes.statusCode).toBe(404);
+    expect(boothRes.statusCode).toBe(404);
+  });
+ 
+  test('✅ event attendance fields are all present and correct from pre-aggregated summary', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: mockEventSummary });
+ 
+    const response = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
+    const body = JSON.parse(response.body);
+ 
+    expect(body.attendance).toHaveProperty('totalRegistrations');
+    expect(body.attendance).toHaveProperty('checkedIn');
+    expect(body.attendance).toHaveProperty('attendanceByDay');
+    expect(body.attendance).toHaveProperty('checkInRate');
+    expect(body.attendance.totalRegistrations).toBe(100);
+    expect(body.attendance.checkedIn).toBe(80);
+    expect(body.attendance.checkInRate).toBe(80);
+  });
+ 
+  test('✅ session response includes all attendance and engagement fields from summary', async () => {
+    ddbMock.on(GetCommand).resolves({ Item: mockSessionSummary });
+ 
+    const response = await handler(buildEvent('/analytics/sessions/session-123'), {} as any, {} as any) as any;
+    const body = JSON.parse(response.body);
+ 
+    expect(body.attendance).toHaveProperty('registered');
+    expect(body.attendance).toHaveProperty('attended');
+    expect(body.attendance).toHaveProperty('peakConcurrent');
+    expect(body.attendance).toHaveProperty('avgWatchDuration');
+    expect(body.engagement).toHaveProperty('totalChatMessages');
+    expect(body.engagement).toHaveProperty('totalQuestionsAsked');
+    expect(body.engagement).toHaveProperty('contentDownloads');
+  });
+ 
+  test('✅ handler never returns 200 when DynamoDB fails — always returns 500', async () => {
+    ddbMock.on(GetCommand).rejects(new Error('Throttling exception'));
+ 
+    const eventRes = await handler(buildEvent('/analytics/events/event-123'), {} as any, {} as any) as any;
+    const sessionRes = await handler(buildEvent('/analytics/sessions/session-123'), {} as any, {} as any) as any;
+    const boothRes = await handler(buildEvent('/analytics/booths/booth-123'), {} as any, {} as any) as any;
+ 
+    expect(eventRes.statusCode).toBe(500);
+    expect(sessionRes.statusCode).toBe(500);
+    expect(boothRes.statusCode).toBe(500);
+    expect(JSON.parse(eventRes.body).error).toBe('Internal server error');
   });
  
 });

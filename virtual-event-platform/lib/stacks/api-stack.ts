@@ -145,6 +145,20 @@ export class ApiStack extends cdk.Stack {
         handler: 'handler',
       }
     );
+    
+    const sponsorAnalyticsHandler = new lambdaNodejs.NodejsFunction(
+    this,
+    'SponsorAnalyticsHandler',
+    {
+      ...lambdaDefaults,
+      functionName: `vem-${props.environment}-sponsor-analytics`,
+      entry: path.join(
+        __dirname,
+        '../../src/handlers/sponsors/analytics.ts'
+      ),
+      handler: 'handler',
+    }
+  );
 
     // =====================================================
     // NETWORKING SERVICE LAMBDAS
@@ -318,6 +332,7 @@ export class ApiStack extends cdk.Stack {
       exhibitionHandler,
       boothHandler,
       leadCaptureHandler,
+      sponsorAnalyticsHandler,
       networkingHandler,
       networkingPresenceHandler,
       networkingBusinessCardHandler,
@@ -550,6 +565,16 @@ export class ApiStack extends cdk.Stack {
       integration: new apigatewayv2Integrations.HttpLambdaIntegration(
         'NetworkingMatchFeedbackIntegration',
         networkingMatchFeedbackHandler
+      ),
+      ...authorizationConfig,
+    });
+
+    this.httpApi.addRoutes({
+      path: '/api/v1/sponsors/analytics',
+      methods: [apigatewayv2.HttpMethod.POST],
+      integration: new apigatewayv2Integrations.HttpLambdaIntegration(
+        'SponsorAnalyticsIntegration',
+        sponsorAnalyticsHandler
       ),
       ...authorizationConfig,
     });

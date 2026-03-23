@@ -1,6 +1,10 @@
 import { mockClient } from 'aws-sdk-client-mock';
 import { DynamoDBClient, GetItemCommand } from '@aws-sdk/client-dynamodb';
-import { SQSClient, SendMessageCommand } from '@aws-sdk/client-sqs';
+import {
+  SQSClient,
+  SendMessageCommand,
+  type SendMessageCommandOutput,
+} from '@aws-sdk/client-sqs';
 import { marshall } from '@aws-sdk/util-dynamodb';
 import { handler } from '../src/handlers/events/quiet-hours-filter';
 import type { QuietHoursFilterInput } from '../src/shared/utils/types';
@@ -11,7 +15,10 @@ const sqsMock = mockClient(SQSClient);
 beforeEach(() => {
   ddbMock.reset();
   sqsMock.reset();
-  sqsMock.on(SendMessageCommand).resolves({ MessageId: 'mock-msg-id' });
+  sqsMock.on(SendMessageCommand).resolves({
+    MessageId: 'mock-msg-id',
+    $metadata: { httpStatusCode: 200 },
+  } as SendMessageCommandOutput);
   process.env.MAIN_TABLE_NAME = 'test-table';
   process.env.NOTIFICATION_QUEUE_URL = 'https://sqs.us-east-1.amazonaws.com/123456789/test-queue';
 });

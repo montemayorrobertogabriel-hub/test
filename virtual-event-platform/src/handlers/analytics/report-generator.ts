@@ -13,7 +13,7 @@ import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { ulid } from "ulid";
 import { z } from "zod";
 import { REPORT_TYPES, ReportType, ReportStatus, success, error } from "../../shared/utils/types";
-// eslint-disable-next-line @typescript-eslint/no-var-requires
+ 
 const { getCorsHeaders } = require("../../shared/utils/types");
 
 // Clients

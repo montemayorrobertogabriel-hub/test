@@ -934,7 +934,7 @@ export const handler: SQSHandler = async (event) => {
 
   let totalSent = 0;
   let totalFailed = 0;
-  let totalBounced = 0;
+  const totalBounced = 0;
   let totalSuppressed = 0;
   let totalThrottled = 0;
 
